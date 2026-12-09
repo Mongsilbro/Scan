@@ -35,6 +35,7 @@
 | `tools/prune_model.py` | 신경망 모델 경량화에 쓴 스크립트 |
 | `tools/dequant_matmul.py`, `tools/split_external.py` | 그래픽카드용 실수 모델 만들기, 두 모델이 함께 쓰는 가중치(`rec_w.bin`) 나누기 |
 | `tools/make_glyphless.py` | 검색되는 PDF의 숨은 글자용 작은 글꼴(`models/glyphless.ttf`) 만들기 |
+| `tools/quant_pw.py` | CPU용 모델의 뒤쪽 1x1 합성곱 9개만 8비트로(약 9% 빠름, 낱말 적중 그대로, 표 글자 정확도 97.7→97.5%). 만든 순서: `quant_pw.py` → `dequant_matmul.py`(그래픽카드용, 원본에서) → `split_external.py` |
 | `tools/fold_affine.py` | 모델의 배율·더하기 층을 합성곱에 합치는 스크립트(결과 같고 더 빠름). `models/rec_small_int8.onnx`에 적용됨 |
 | `tests/regress.js` | 회귀 테스트: 네트워크를 막은 브라우저에서 쪽 찾기·위치 표시·결과 저장 확인 |
 | `tests/a11y.js` | 접근성 시험: axe-core로 주요 화면을 WCAG 2.2 AA 기준 점검(시험에만 씀) |
