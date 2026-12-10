@@ -959,6 +959,52 @@
   // 잡티 글줄 안에만 있는 찾은 곳은 뺌
   const dropJunk = (p, L, spans) => { const J = L === p.layers[1] && junkOf(p); return J ? spans.filter(([s, e]) => !J.some(([a, b]) => s >= a && e <= b)) : spans; };
 
+  // 문서에 적힌 쪽 번호: 판독 결과의 맨 위·맨 아래 글줄 중 숫자만 있는 것("- 33 -", "33", "33 / 120", "p. 33")을 후보로 하고,
+  // 가까운 쪽(5쪽 안)의 후보와 'PDF 쪽 - 적힌 번호' 차이가 같을 때만 믿음(표 속 숫자·연도를 잘못 집지 않게). 양옆이 같은 차이면 그 사이 쪽도 채움
+  const LABEL_RE = /^[-–—―~_=·.:\s]*(?:p\.?|page|제)?\s*(\d{1,4})\s*(?:쪽|페이지|면)?\s*(?:[\/／]\s*\d{1,4}\s*)?[-–—―~_=·.:\s]*$/i;
+  const STRONG_RE = /^\s*[-–—―~]\s*\d{1,4}\s*[-–—―~]\s*$|\d\s*[\/／]\s*\d/;
+  function pageLabels(d) {
+    const ps = (d.pages || []).filter(Boolean), sig = ps.length + ':' + ps.reduce((s, p) => s + p.layers.length, 0);
+    if (d.__lab && d.__lab.sig === sig) return d.__lab.m;
+    const cand = new Map();     // n → [{ off, strong }]
+    for (const p of ps) {
+      const cs = [];
+      for (const L of p.layers) {
+        const B = (L.boxes || []).filter(b => b[1] > b[0]); if (!B.length) continue;
+        const top = Math.min(...B.map(b => b[5])), bot = Math.max(...B.map(b => b[3]));
+        for (const [s, e, , y0, , y1] of B) {
+        if (y1 > top + 0.015 && y0 < bot - 0.015) continue;      // 맨 위·맨 아래 글줄만
+        const t = L.text.slice(s, e), m = t.match(LABEL_RE); if (!m || +m[1] < 1) continue;
+        cs.push({ off: p.n - +m[1], strong: STRONG_RE.test(t) });
+      } }
+      if (cs.length) cand.set(p.n, cs);
+    }
+    const ok = new Map();       // n → off (믿을 만한 것)
+    for (const [n, cs] of cand) {
+      let best = null;
+      for (const c of cs) {
+        let agree = 0;
+        for (let k = 1; k <= 5; k++) for (const o of [n - k, n + k]) if ((cand.get(o) || []).some(x => x.off === c.off)) agree++;
+        if (agree && (!best || agree > best.agree)) best = { off: c.off, agree };
+      }
+      if (!best && ps.length === 1 && cs.length === 1 && cs[0].strong) best = { off: cs[0].off };   // 한 쪽짜리 문서는 "- 3 -" 꼴만
+      if (best && n - best.off >= 1) ok.set(n, best.off);
+    }
+    const m = new Map(), ns = [...ok.keys()].sort((a, b) => a - b);
+    for (const n of ns) m.set(n, String(n - ok.get(n)));
+    for (let i = 1; i < ns.length; i++) {           // 사이 채우기: 양옆이 같은 차이고 5쪽 안
+      const a = ns[i - 1], b = ns[i];
+      if (b - a > 1 && b - a <= 5 && ok.get(a) === ok.get(b)) for (let n = a + 1; n < b; n++) if (d.pages[n - 1]) m.set(n, String(n - ok.get(a)));
+    }
+    if (Q.get('debug')) console.log(`${d.name} 문서 쪽 번호:`, [...m].map(([n, l]) => n + '→' + l).join(' '));
+    d.__lab = { sig, m };
+    return m;
+  }
+  const labelOf = (d, n) => { const l = pageLabels(d).get(n); return l && l !== String(n) ? l : ''; };   // PDF 쪽과 같으면 안 보임
+  // 복사 글에 붙임: " (문서 쪽 번호 32, 35, ?)" — 번호를 못 읽은 쪽은 ?
+  const labNote = (d, ns) => { const m = pageLabels(d), ls = ns.map(n => m.get(n)); return ns.some(n => labelOf(d, n)) ? ` (문서 쪽 번호 ${ls.map(l => l || '?').join(', ')})` : ''; };
+  window.__labels = () => docs.map(d => [...pageLabels(d)]);   // 점검용
+
   function findIn(doc, raw, k) {
     const q = normalize(raw).out, qj = normalize(raw, true).out, found = [];
     if (!q) return found;
@@ -1030,7 +1076,7 @@
         const line = document.createElement('div'); line.className = 'chips';
         if (multiDoc) { const fn = document.createElement('span'); fn.className = 'chip-file'; fn.textContent = d.name; line.appendChild(fn); }
         for (const n of ns) line.appendChild(chipFor(d, n, terms[0], false));
-        box.appendChild(line); copy.push(`[모두] ${multiDoc ? d.name + ': ' : ''}${ns.join(', ')}쪽`);
+        box.appendChild(line); copy.push(`[모두] ${multiDoc ? d.name + ': ' : ''}${ns.join(', ')}쪽${labNote(d, ns)}`);
       }
       hitsEl.appendChild(box);
     }
@@ -1052,11 +1098,11 @@
         if (multiDoc) { const fn = document.createElement('span'); fn.className = 'chip-file'; fn.textContent = d.name; line.appendChild(fn); }
         for (const f of found) { line.appendChild(chipFor(d, f.p.n, t, f.fuzzy)); }
         if (box || multiDoc) chipsTo.appendChild(line); else for (const c of [...line.children]) chipsEl.appendChild(c);
-        copy.push(`${terms.length > 1 ? `[${t}] ` : ''}${multiDoc ? d.name + ': ' : ''}${found.map(f => f.p.n + (f.fuzzy ? '?' : '')).join(', ')}쪽`);
+        copy.push(`${terms.length > 1 ? `[${t}] ` : ''}${multiDoc ? d.name + ': ' : ''}${found.map(f => f.p.n + (f.fuzzy ? '?' : '')).join(', ')}쪽${labNote(d, found.map(f => f.p.n))}`);
         for (const f of found) {
           hitsTo.appendChild(hitBlock(d, f, t, multiDoc));
           const [s0, e0] = f.spans[0], a = Math.max(0, s0 - 40), z = Math.min(f.L.text.length, e0 + 40);
-          lastRows.push([t, d.name, f.p.n, f.fuzzy ? '비슷한 표현' : '정확히', f.spans.length, f.L.text.slice(a, z).replace(/\s+/g, ' ').trim()]);
+          lastRows.push([t, d.name, f.p.n, labelOf(d, f.p.n), f.fuzzy ? '비슷한 표현' : '정확히', f.spans.length, f.L.text.slice(a, z).replace(/\s+/g, ' ').trim()]);
         }
       }
     }
@@ -1077,8 +1123,9 @@
   function chipFor(d, n, t, fuzzy) {
     const chip = document.createElement('button');
     chip.className = 'chip' + (fuzzy ? ' fz' : ''); chip.textContent = n + '쪽' + (fuzzy ? ' ?' : '');
-    chip.setAttribute('aria-label', (docs.length > 1 ? d.name + ' ' : '') + n + '쪽' + (fuzzy ? ', 비슷한 표현' : ''));
-    chip.title = (fuzzy ? '글자가 조금 다른 비슷한 표현' : '정확히 일치') + (docs.length > 1 ? ' · ' + d.name : '');
+    const lab = labelOf(d, n);
+    chip.setAttribute('aria-label', (docs.length > 1 ? d.name + ' ' : '') + n + '쪽' + (lab ? `(문서 쪽 번호 ${lab})` : '') + (fuzzy ? ', 비슷한 표현' : ''));
+    chip.title = (fuzzy ? '글자가 조금 다른 비슷한 표현' : '정확히 일치') + (lab ? ` · 문서에 적힌 쪽 번호 ${lab}` : '') + (docs.length > 1 ? ' · ' + d.name : '');
     const idx = nav.length; nav.push({ d, n, t });
     chip.onclick = () => preview(d, n, t, idx);
     return chip;
@@ -1089,7 +1136,8 @@
     const b = document.createElement('button'); b.textContent = (multiDoc ? d.name.replace(/\.pdf$/i, '') + ' · ' : '') + p.n + '쪽 보기';
     const idx = nav.findIndex(x => x.d === d && x.n === p.n && x.t === t); b.onclick = () => preview(d, p.n, t, idx);
     const sm = document.createElement('small');
-    sm.textContent = (fuzzy ? `비슷한 표현 ${spans.length}건 (인식 오류일 수 있음)` : `${spans.length}건`) + (p.src === 'ocr' ? ' · OCR 인식' : '');
+    const lab = labelOf(d, p.n);
+    sm.textContent = (fuzzy ? `비슷한 표현 ${spans.length}건 (인식 오류일 수 있음)` : `${spans.length}건`) + (lab ? ` · 문서 쪽 번호 ${lab}` : '') + (p.src === 'ocr' ? ' · OCR 인식' : '');
     head.append(b, sm); div.appendChild(head);
     for (const [s, e] of spans.slice(0, 3)) {
       const a = Math.max(0, s - 40), z = Math.min(L.text.length, e + 40);
@@ -1196,7 +1244,8 @@
     if (n < 1 || n > d.total) return;
     const my = ++pvSeq, pages = d.pages; if (idx !== 'keep') navI = idx === undefined ? -1 : idx; pvCur = { d, n, raw };
     $('pvPgPrev').disabled = n <= 1; $('pvPgNext').disabled = n >= d.total;
-    $('pvTitle').textContent = (docs.length > 1 ? d.name + ' · ' : '') + `${n}쪽 / 전체 ${d.total}쪽`;
+    const lab = labelOf(d, n);
+    $('pvTitle').textContent = (docs.length > 1 ? d.name + ' · ' : '') + `${n}쪽 / 전체 ${d.total}쪽` + (lab ? ` (문서 쪽 번호 ${lab})` : '');
     $('pvPrev').disabled = navI <= 0; $('pvNext').disabled = navI < 0 || navI >= nav.length - 1;
     $('pvPos').textContent = navI >= 0 ? `결과 ${navI + 1}/${nav.length}` : '';
     const onHit = navI >= 0 && nav[navI] && nav[navI].d === d && nav[navI].n === n;
@@ -1339,7 +1388,7 @@
   // 엑셀에서 바로 열리는 CSV (한글이 깨지지 않게 BOM)
   $('csvRes').onclick = () => {
     const cell = v => { v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    const rows = [['찾은 말', '파일', '쪽', '일치', '건수', '찾은 부분']].concat(lastRows);
+    const rows = [['찾은 말', '파일', '쪽', '문서 쪽 번호', '일치', '건수', '찾은 부분']].concat(lastRows);
     const q = qEl.value.trim().replace(/[\\/:*?"<>|]/g, '').slice(0, 30);
     download(new Blob(['\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), `찾기 결과 - ${q}.csv`);
   };

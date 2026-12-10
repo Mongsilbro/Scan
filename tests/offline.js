@@ -67,6 +67,7 @@ async function run(label, args, query) {
   [dl] = await Promise.all([t.waitForEvent('download'), t.click('#csvRes')]);
   const csv = fs.readFileSync(await dl.path(), 'utf8');
   check(/^\ufeff찾은 말,파일,쪽/.test(csv) && csv.split('\r\n').length >= 3, `검색 결과 엑셀(CSV) 저장: ${csv.split('\r\n').length - 1}줄`);
+  check(/^\ufeff찾은 말,파일,쪽,문서 쪽 번호,/.test(csv) && (await t.evaluate(() => window.__labels().length)) === 3, '문서 쪽 번호 칸(CSV)·쪽 번호 읽기');
   await t.press('#q', 'Enter'); await t.waitForTimeout(200);
   check(await t.$eval('#recentQ', e => [...e.options].some(o => o.value === '계약기간, 보증금')), '최근 검색어 기억');
 

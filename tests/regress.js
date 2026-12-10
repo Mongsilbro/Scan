@@ -57,6 +57,28 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
     }
   }
 
+  console.log('문서에 적힌 쪽 번호');
+  {
+    // table2: 쪽 아래 "- 32 -" … "- 36 -" (2~6쪽). 1쪽 "- 31 -"은 판독이 34로 틀려 앞뒤와 안 맞으니 비워야 함
+    await analyze('table2.pdf', '?nocache=1');
+    await t.fill('#q', '의료기기 기반구축'); await t.waitForFunction(() => /"의료기기 기반구축"/.test(document.getElementById('summary').textContent));
+    const sm = await t.$$eval('#hits .hit small', e => e.map(x => x.textContent));
+    check(sm.length === 1 && /문서 쪽 번호 33/.test(sm[0]), `결과에 문서 쪽 번호: ${sm}`);
+    await (await t.$('#chips .chip')).click(); await t.waitForTimeout(800);
+    check(/3쪽 \/ 전체 6쪽 \(문서 쪽 번호 33\)/.test(await t.textContent('#pvTitle')), `미리보기 제목: ${await t.textContent('#pvTitle')}`);
+    await t.click('#pvClose');
+    await t.fill('#q', '수소연료 인력양성, 의료기기 기반구축'); await t.waitForTimeout(400);
+    const [dl] = await Promise.all([t.waitForEvent('download'), t.click('#csvRes')]);
+    const csv = require('fs').readFileSync(await dl.path(), 'utf8').split(/\r\n/);
+    check(/문서 쪽 번호/.test(csv[0]) && csv.some(r => /^의료기기 기반구축,table2\.pdf,3,33,/.test(r)) && csv.some(r => /^수소연료 인력양성,table2\.pdf,1,,/.test(r)), `CSV에 문서 쪽 번호 칸 (${csv.slice(1).map(r => r.split(',').slice(2, 4).join('/')).join(' ')})`);
+    const lab = await t.evaluate(() => window.__labels()[0].map(x => x.join('→')).join(' '));
+    check(lab === '2→32 3→33 4→34 5→35 6→36', `쪽 번호 읽기: ${lab}`);
+    // hard2: 적힌 번호가 PDF 쪽과 같으면 따로 보이지 않음
+    await analyze('hard2.pdf', '?nocache=1');
+    await t.fill('#q', '"제11장"'); await t.waitForFunction(() => /제11장/.test(document.getElementById('summary').textContent));
+    check(!/문서 쪽 번호/.test(await t.textContent('#hits')), '번호가 PDF 쪽과 같으면 따로 안 보임');
+  }
+
   console.log('결과 저장');
   await t.goto(html); await t.click('#clearCache'); await t.waitForTimeout(200);
   const first = await analyze('scan.pdf');
