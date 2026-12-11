@@ -1070,7 +1070,8 @@
       const both = view.map(d => ({ d, ns: d.pages.filter(Boolean).map(p => p.n).filter(n => res.every(r => r.per.find(x => x.d === d).found.some(f => f.p.n === n))) })).filter(x => x.ns.length);
       const box = document.createElement('div'); box.className = 'term';
       const h = document.createElement('div'); h.className = 'term-head';
-      h.textContent = both.length ? `모두 들어 있는 쪽 (${terms.join(' + ')})` : `"${terms.join('", "')}" 이(가) 모두 들어 있는 쪽은 없습니다`;
+      const tl = terms.length > 4 ? `${terms.slice(0, 3).join(' + ')} 외 ${terms.length - 3}개` : terms.join(' + ');   // 붙여 넣은 긴 목록은 줄여 보임
+      h.textContent = both.length ? `모두 들어 있는 쪽 (${tl})` : `${terms.length > 4 ? `낱말 ${terms.length}개` : `"${terms.join('", "')}"`} 이(가) 모두 들어 있는 쪽은 없습니다`;
       box.appendChild(h);
       for (const { d, ns } of both) {
         const line = document.createElement('div'); line.className = 'chips';
@@ -1080,7 +1081,7 @@
       }
       hitsEl.appendChild(box);
     }
-    let totPages = 0, totHits = 0, totFz = 0;
+    let totPages = 0, totHits = 0, totFz = 0; const none = [];
     for (const { t, per } of res) {
       const box = terms.length > 1 ? document.createElement('div') : null;
       if (box) { box.className = 'term'; hitsEl.appendChild(box); }
@@ -1092,6 +1093,7 @@
       if (np) parts.push(`${np}개 쪽에서 ${nh}건`);
       if (nf) parts.push(`비슷한 표현 ${nf}개 쪽`);
       if (box) { const h = document.createElement('div'); h.className = 'term-head'; h.textContent = `"${t}" — ${parts.join(', ') || '없음'}`; box.appendChild(h); }
+      if (terms.length > 1 && !np && !nf) { none.push(t); copy.push(`[${t}] 없음`); lastRows.push([t, '', '', '', '없음', 0, '']); }   // 목록으로 찾을 때 못 찾은 말도 복사·엑셀에 남김
       for (const { d, found } of per) {
         if (!found.length) continue;
         const line = document.createElement('div'); line.className = 'chips';
@@ -1111,7 +1113,7 @@
       summaryEl.textContent = `${where}"${terms.join('", "')}" 을(를) 찾지 못했습니다${exclNote}${partial}.` + (running ? '' : ' 스캔 상태가 흐리면 인식이 틀릴 수 있으니 더 짧은 단어로도 찾아보세요.');
       return;
     }
-    if (terms.length > 1) summaryEl.textContent = `${where}낱말 ${terms.length}개를 따로 찾았습니다${exclNote}${partial}`;
+    if (terms.length > 1) summaryEl.textContent = `${where}낱말 ${terms.length}개를 따로 찾았습니다` + (none.length ? ` · 못 찾은 말 ${none.length}개(${none.length > 5 ? none.slice(0, 5).join(', ') + ' …' : none.join(', ')})` : '') + `${exclNote}${partial}`;
     else {
       const parts = [];
       if (totPages) parts.push(`${totPages}개 페이지에서 ${totHits}건 발견`);
@@ -1378,6 +1380,20 @@
   qEl.oninput = () => { clearTimeout(typing); typing = setTimeout(search, 150); };
   qEl.onkeydown = e => { if (e.key === 'Enter') { clearTimeout(typing); search(); remember(); } };
   qEl.addEventListener('change', remember);
+  // 엑셀 열·여러 줄 목록을 붙여 넣으면 줄·칸마다 따로 찾도록 쉼표로 이어 줌
+  // (브라우저는 줄바꿈을 빈칸으로 바꿔 한 덩어리 말이 되므로, 그대로 두면 아무것도 못 찾음). 같은 말은 한 번만
+  const listOf = s => [...new Set(s.split(/[\r\n\t]+/).map(x => x.trim()).filter(Boolean))].join(', ');
+  qEl.addEventListener('paste', e => {
+    const s = e.clipboardData && e.clipboardData.getData('text/plain');
+    if (!s || !/[\r\n\t]/.test(s.trim())) return;      // 한 줄(엑셀 칸 하나의 끝 줄바꿈 포함)은 그대로
+    e.preventDefault();
+    const v = qEl.value, a = qEl.selectionStart ?? v.length, z = qEl.selectionEnd ?? v.length;
+    let ins = listOf(s);
+    if (v.slice(0, a).trim() && !/[,，]\s*$/.test(v.slice(0, a))) ins = ', ' + ins;
+    if (v.slice(z).trim() && !/^\s*[,，]/.test(v.slice(z))) ins += ', ';
+    qEl.setRangeText(ins, a, z, 'end');
+    qEl.dispatchEvent(new Event('input'));
+  });
   // '/' 를 누르면 검색창으로
   document.addEventListener('keydown', e => { if (e.key === '/' && document.activeElement === document.body && !$('dlg').open && !$('saveDlg').open) { e.preventDefault(); qEl.focus(); qEl.select(); } });
   $('pvClose').onclick = () => $('dlg').close();

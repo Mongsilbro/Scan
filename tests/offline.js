@@ -68,6 +68,10 @@ async function run(label, args, query) {
   const csv = fs.readFileSync(await dl.path(), 'utf8');
   check(/^\ufeff찾은 말,파일,쪽/.test(csv) && csv.split('\r\n').length >= 3, `검색 결과 엑셀(CSV) 저장: ${csv.split('\r\n').length - 1}줄`);
   check(/^\ufeff찾은 말,파일,쪽,문서 쪽 번호,/.test(csv) && (await t.evaluate(() => window.__labels().length)) === 3, '문서 쪽 번호 칸(CSV)·쪽 번호 읽기');
+  await t.evaluate(() => navigator.clipboard.writeText('계약기간\r\n없는말\r\n')); await t.fill('#q', ''); await t.focus('#q'); await t.keyboard.press('Control+V'); await t.waitForTimeout(500);
+  [dl] = await Promise.all([t.waitForEvent('download'), t.click('#csvRes')]);
+  check(await t.inputValue('#q') === '계약기간, 없는말' && fs.readFileSync(await dl.path(), 'utf8').split('\r\n').includes('없는말,,,,없음,0,'), '목록 붙여 넣기·못 찾은 말 엑셀에 "없음"');
+  await t.fill('#q', '계약기간, 보증금'); await t.waitForTimeout(400);
   await t.press('#q', 'Enter'); await t.waitForTimeout(200);
   check(await t.$eval('#recentQ', e => [...e.options].some(o => o.value === '계약기간, 보증금')), '최근 검색어 기억');
 

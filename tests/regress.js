@@ -21,7 +21,7 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
 
 (async () => {
   const b = await chromium.launch();
-  const ctx = await b.newContext();
+  const ctx = await b.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
   let net = 0;
   await ctx.route(/^https?:/, r => { net++; r.abort(); });
   const t = await ctx.newPage();
@@ -100,6 +100,21 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
   check(terms.length === 3 && /모두 들어 있는 쪽은 없습니다/.test(terms[0]) && /계약기간/.test(terms[1]) && /손해 배상/.test(terms[2]), `낱말 2개 따로 찾기: ${terms.join(' | ')}`);
   await t.fill('#q', '1,000'); await t.waitForTimeout(400);
   check(!(await t.$$('#hits .term-head')).length, '숫자 사이 쉼표(1,000)는 낱말을 나누지 않음');
+  // 엑셀 열·여러 줄 목록 붙여 넣기 → 줄·칸마다 따로 찾기(같은 말은 한 번), 못 찾은 말은 요약·엑셀에 '없음'
+  {
+    const paste = async txt => { await t.evaluate(x => navigator.clipboard.writeText(x), txt); await t.focus('#q'); await t.keyboard.press('Control+V'); await t.waitForTimeout(500); };
+    await t.fill('#q', ''); await paste('계약기간\r\n보증금 반환 청구\r\n\r\n없는말\t계약기간\r\n');
+    const v = await t.inputValue('#q'), hs = await t.$$eval('#hits .term-head', e => e.map(x => x.textContent)), sm = await t.textContent('#summary');
+    check(v === '계약기간, 보증금 반환 청구, 없는말' && hs.length === 4 && /계약기간/.test(hs[1]) && !/없음/.test(hs[1]) && /side/.test(await t.textContent('#hits')) && /"없는말" — 없음/.test(hs[3]) && /못 찾은 말 1개\(없는말\)/.test(sm), `목록 붙여 넣기: "${v}" → ${sm}`);
+    const [dl] = await Promise.all([t.waitForEvent('download'), t.click('#csvRes')]);
+    const rows = require('fs').readFileSync(await dl.path(), 'utf8').split(/\r\n/);
+    check(rows.includes('없는말,,,,없음,0,') && rows.some(r => /^계약기간,scan\.pdf,/.test(r)), '목록 찾기 엑셀에 못 찾은 말 "없음" 줄');
+    await t.fill('#q', '손해 배상'); await t.press('#q', 'End'); await paste('계약기간\n보증금');
+    const v2 = await t.inputValue('#q');
+    await t.fill('#q', '손해 배상'); await paste('계약기간 \n');
+    const v3 = await t.inputValue('#q');
+    check(v2 === '손해 배상, 계약기간, 보증금' && /^손해 배상\s*계약기간\s*$/.test(v3), `이미 적은 말 뒤에 붙이기: "${v2}" · 한 줄은 그대로: "${v3}"`);
+  }
   await t.fill('#q', '계약기간, 손해 배상'); await t.waitForTimeout(400);
   await (await t.$('#hits .chip')).click(); await t.waitForTimeout(1200);
   const pos1 = await t.textContent('#pvPos'); await t.keyboard.press('ArrowRight'); await t.waitForTimeout(1200);
