@@ -109,6 +109,12 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
     const [dl] = await Promise.all([t.waitForEvent('download'), t.click('#csvRes')]);
     const rows = require('fs').readFileSync(await dl.path(), 'utf8').split(/\r\n/);
     check(rows.includes('없는말,,,,없음,0,') && rows.some(r => /^계약기간,scan\.pdf,/.test(r)), '목록 찾기 엑셀에 못 찾은 말 "없음" 줄');
+    // 말별 표: 말마다 한 줄, 붙여 넣은 순서 그대로
+    const [dl2] = await Promise.all([t.waitForEvent('download'), t.click('#tblRes')]);
+    const tb = require('fs').readFileSync(await dl2.path(), 'utf8').replace(/^\ufeff/, '').split(/\r\n/);
+    check(tb.length === 4 && tb[0] === '찾은 말,결과,찾은 쪽,문서 쪽 번호,비슷한 표현 쪽,쪽 수,건수' && /^계약기간,있음,scan\.pdf: \d+(, \d+)*,,,\d+,\d+$/.test(tb[1]) && /^보증금 반환 청구,있음,side\.pdf: 1,/.test(tb[2]) && tb[3] === '없는말,없음,,,,0,0', `말별 표 저장: ${tb.slice(1).join(' | ')}`);
+    await t.fill('#q', '계약기간'); await t.waitForTimeout(400);
+    check(await t.$eval('#tblRes', e => e.classList.contains('hidden')), '낱말 하나일 때는 말별 표 단추 숨김');
     await t.fill('#q', '손해 배상'); await t.press('#q', 'End'); await paste('계약기간\n보증금');
     const v2 = await t.inputValue('#q');
     await t.fill('#q', '손해 배상'); await paste('계약기간 \n');

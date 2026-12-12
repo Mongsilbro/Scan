@@ -1027,7 +1027,7 @@
     return found;
   }
   // 검색: 쉼표(,)로 나누면 여러 낱말을 따로 찾고, 모두 들어 있는 쪽도 보여줌. 파일이 여럿이면 파일별로
-  let nav = [], navI = -1, lastCopy = '', lastRows = [], curTerms = [];
+  let nav = [], navI = -1, lastCopy = '', lastRows = [], lastTable = [], curTerms = [];
   function search() {
     lastSearch = performance.now();
     if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }   // 지금 찾으므로 미뤄 둔 검색은 취소
@@ -1042,7 +1042,7 @@
     const pos = parsed.filter(x => !x.neg), negs = parsed.filter(x => x.neg), terms = pos.map(x => x.t);
     curTerms = terms;
     $('resTools').classList.add('hidden');
-    hitsEl.innerHTML = ''; chipsEl.innerHTML = ''; nav = []; lastCopy = ''; lastRows = []; $('copyRes').classList.add('hidden'); $('saveRes').classList.add('hidden'); $('csvRes').classList.add('hidden');
+    hitsEl.innerHTML = ''; chipsEl.innerHTML = ''; nav = []; lastCopy = ''; lastRows = []; lastTable = []; $('tblRes').classList.add('hidden'); $('copyRes').classList.add('hidden'); $('saveRes').classList.add('hidden'); $('csvRes').classList.add('hidden');
     const ds = docs.filter(d => d.pages && d.pages.some(Boolean));
     if (!ds.length || !parsed.length) { summaryEl.textContent = ''; return; }
     if (!terms.length) { summaryEl.textContent = '빼는 말(-낱말)만 있습니다. 찾을 말도 함께 적어 주세요.'; return; }
@@ -1093,6 +1093,12 @@
       if (np) parts.push(`${np}개 쪽에서 ${nh}건`);
       if (nf) parts.push(`비슷한 표현 ${nf}개 쪽`);
       if (box) { const h = document.createElement('div'); h.className = 'term-head'; h.textContent = `"${t}" — ${parts.join(', ') || '없음'}`; box.appendChild(h); }
+      if (terms.length > 1) {   // 말마다 한 줄 표: 붙여 넣은 목록 순서 그대로, 엑셀에서 원래 목록 옆에 붙이기 좋게
+        const cellOf = f => per.filter(x => x.found.some(f)).map(({ d, found }) => { const ns = found.filter(f).map(x => x.p.n).sort((a, b) => a - b); return { d, ns }; });
+        const ex = cellOf(x => !x.fuzzy), fz = cellOf(x => x.fuzzy), pre = d => multiDoc ? d.name + ': ' : '';
+        const labs = ex.filter(({ d, ns }) => ns.some(n => labelOf(d, n))).map(({ d, ns }) => pre(d) + ns.map(n => pageLabels(d).get(n) || '?').join(', ')).join(' / ');
+        lastTable.push([t, np ? '있음' : nf ? '비슷한 표현만' : '없음', ex.map(({ d, ns }) => pre(d) + ns.join(', ')).join(' / '), labs, fz.map(({ d, ns }) => pre(d) + ns.join(', ')).join(' / '), np, nh]);
+      }
       if (terms.length > 1 && !np && !nf) { none.push(t); copy.push(`[${t}] 없음`); lastRows.push([t, '', '', '', '없음', 0, '']); }   // 목록으로 찾을 때 못 찾은 말도 복사·엑셀에 남김
       for (const { d, found } of per) {
         if (!found.length) continue;
@@ -1121,6 +1127,7 @@
       summaryEl.textContent = `${where}"${terms[0]}" — ${parts.join(', ')}${exclNote}${partial}`;
     }
     lastCopy = copy.join('\n'); $('copyRes').classList.remove('hidden'); $('saveRes').classList.remove('hidden'); $('csvRes').classList.remove('hidden');
+    $('tblRes').classList.toggle('hidden', !lastTable.length);
   }
   function chipFor(d, n, t, fuzzy) {
     const chip = document.createElement('button');
@@ -1402,12 +1409,14 @@
   $('pvSave').onclick = () => { if (pvCur) { $('dlg').close(); openSave(pvCur.d, String(pvCur.n)); } };
   $('saveRes').onclick = () => openSave(null);
   // 엑셀에서 바로 열리는 CSV (한글이 깨지지 않게 BOM)
-  $('csvRes').onclick = () => {
+  const saveCsv = (rows, name) => {
     const cell = v => { v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    const rows = [['찾은 말', '파일', '쪽', '문서 쪽 번호', '일치', '건수', '찾은 부분']].concat(lastRows);
     const q = qEl.value.trim().replace(/[\\/:*?"<>|]/g, '').slice(0, 30);
-    download(new Blob(['\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), `찾기 결과 - ${q}.csv`);
+    download(new Blob(['\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), `${name} - ${q}.csv`);
   };
+  $('csvRes').onclick = () => saveCsv([['찾은 말', '파일', '쪽', '문서 쪽 번호', '일치', '건수', '찾은 부분']].concat(lastRows), '찾기 결과');
+  // 여러 낱말: 말마다 한 줄(찾은 쪽 목록) — 목록 대조용
+  $('tblRes').onclick = () => saveCsv([['찾은 말', '결과', '찾은 쪽', '문서 쪽 번호', '비슷한 표현 쪽', '쪽 수', '건수']].concat(lastTable), '말별 찾은 쪽');
   $('svPages').oninput = svCheck; $('svFile').onchange = svCheck; $('svSplit').onchange = $('svOne').onchange = svCheck;
   $('svGo').onclick = savePages; $('svClose').onclick = () => $('saveDlg').close();
   $('svPages').onkeydown = e => { if (e.key === 'Enter' && !$('svGo').disabled) savePages(); };
