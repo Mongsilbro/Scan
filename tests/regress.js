@@ -143,6 +143,19 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
   check(strips.length >= 1 && strips[0][1] > 20 && strips[0][1] < strips[0][0] / 3 && yellow > 50, `찾은 곳 그림: ${strips.map(s => s.join('x'))} (노란 표시 ${yellow}점)`);
   await t.click('#hits canvas.strip'); await t.waitForTimeout(1200);
   check(await t.$eval('#dlg', x => x.open) && /노란 상자/.test(await t.textContent('#pvNote')), '찾은 곳 그림을 누르면 미리보기');
+  // 인식된 글자 보기: 찾은 말을 형광펜으로 칠하고, 몇 곳인지 제목에 표시, 이 쪽 글자 복사
+  {
+    const marks = await t.$$eval('#pvText mark', e => e.map(x => x.textContent.replace(/\s/g, '')));
+    const sum = await t.textContent('#pvTextSum');
+    check(marks.length >= 1 && marks.every(m => /손해배상/.test(m)) && new RegExp(`찾은 말 ${marks.length}곳`).test(sum), `글자 보기 형광펜: ${marks.length}곳 (${sum})`);
+    await t.click('#pvTextSum'); await t.waitForTimeout(200);
+    const vis = await t.$eval('#pvText', b => { const m = b.querySelector('mark'), r = b.getBoundingClientRect(), q = m.getBoundingClientRect(); return q.top >= r.top - 1 && q.bottom <= r.bottom + 1; });
+    check(vis, '글자 보기를 열면 처음 찾은 곳이 보임');
+    await t.click('#pvCopy'); await t.waitForTimeout(200);
+    const clip = await t.evaluate(() => window.__lastClip()), full = await t.textContent('#pvText');
+    check(clip.length > 50 && full.startsWith(clip.slice(0, 50)) && /복사했습니다/.test(await t.textContent('#pvCopy')), `이 쪽 글자 복사 (${clip.length}자)`);
+    await t.click('#pvTextSum');
+  }
   await t.click('#pvClose');
   await t.uncheck('#fImg'); await t.waitForTimeout(300);
   check(!(await t.$$('#hits canvas.strip')).length, '"찾은 곳 그림 보기"를 끄면 글자만');

@@ -67,7 +67,9 @@
   .dlg-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 10px; }
   #pv { max-width: 100%; height: auto; display: block; border: 1px solid var(--line); }
   details { margin-top: 10px; font-size: .9rem; }
-  #pvText { white-space: pre-wrap; max-height: 200px; overflow: auto; color: var(--muted); }
+  #pvText { white-space: pre-wrap; max-height: 200px; overflow: auto; color: var(--muted); position: relative; }
+  .pv-copy { display: flex; justify-content: flex-end; margin: 6px 0; }
+  .pv-copy button { padding: 2px 10px; font-size: .85rem; }
   .hidden { display: none; }
   .guide { margin: -8px 0 16px; font-size: .92rem; }
   .guide summary { cursor: pointer; color: var(--accent); font-weight: 600; }
@@ -182,7 +184,7 @@
     <button id="pvClose">닫기</button>
   </div>
   <canvas id="pv"></canvas>
-  <details><summary>이 페이지에서 인식된 글자 보기</summary><div id="pvText"></div></details>
+  <details><summary id="pvTextSum">이 페이지에서 인식된 글자 보기</summary><div class="pv-copy"><button id="pvCopy" type="button" title="이 쪽에서 인식된 글자를 클립보드에 복사">이 쪽 글자 복사</button></div><div id="pvText"></div></details>
 </dialog>
 <dialog id="saveDlg" aria-labelledby="svTitle">
   <div class="sv-head"><strong id="svTitle">고른 쪽을 새 PDF로 저장</strong><button id="svClose">닫기</button></div>

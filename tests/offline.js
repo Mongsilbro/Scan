@@ -42,6 +42,9 @@ async function run(label, args, query) {
 
   await (await t.$('#hits .chip')).click(); await t.waitForTimeout(1500);
   check(/노란 상자/.test(await t.textContent('#pvNote')), '미리보기·위치 표시');
+  await t.click('#pvTextSum'); await t.click('#pvCopy'); await t.waitForTimeout(200);
+  { const c = await t.evaluate(() => navigator.clipboard.readText()); check(c.length > 20 && !/쪽 \(/.test(c.slice(0, 5)) && (await t.$$('#pvText mark')).length > 0, `이 쪽 글자 복사·형광펜 (${c.length}자)`); }
+  await t.click('#pvTextSum');
   await t.keyboard.press('ArrowRight'); await t.waitForTimeout(1200);
   check(/결과 2\//.test(await t.textContent('#pvPos')), '미리보기 다음 결과');
   await t.keyboard.press('ArrowLeft'); await t.waitForTimeout(1200);       // 쪽이 여럿인 scan.pdf 결과로 돌아감

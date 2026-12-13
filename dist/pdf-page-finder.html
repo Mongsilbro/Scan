@@ -70,7 +70,9 @@
   .dlg-top { position: sticky; top: -14px; z-index: 1; background: var(--card); margin: -14px -14px 0; padding: 14px 14px 2px; }
   #pv { max-width: 100%; height: auto; display: block; border: 1px solid var(--line); }
   details { margin-top: 10px; font-size: .9rem; }
-  #pvText { white-space: pre-wrap; max-height: 200px; overflow: auto; color: var(--muted); }
+  #pvText { white-space: pre-wrap; max-height: 200px; overflow: auto; color: var(--muted); position: relative; }
+  .pv-copy { display: flex; justify-content: flex-end; margin: 6px 0; }
+  .pv-copy button { padding: 2px 10px; font-size: .85rem; }
   .hidden { display: none; }
   .guide { margin: -8px 0 16px; font-size: .92rem; }
   .guide summary { cursor: pointer; color: var(--accent); font-weight: 600; }
@@ -181,7 +183,7 @@
     <button id="pvClose">닫기</button>
   </div>
   <div id="pvNote" style="font-size:.9rem;color:var(--muted);margin:0 0 8px"></div></div><canvas id="pv"></canvas>
-  <details><summary>이 페이지에서 인식된 글자 보기</summary><div id="pvText"></div></details>
+  <details><summary id="pvTextSum">이 페이지에서 인식된 글자 보기</summary><div class="pv-copy"><button id="pvCopy" type="button" title="이 쪽에서 인식된 글자를 클립보드에 복사">이 쪽 글자 복사</button></div><div id="pvText"></div></details>
 </dialog>
 <dialog id="saveDlg" aria-labelledby="svTitle">
   <div class="sv-head"><strong id="svTitle">고른 쪽을 새 PDF로 저장</strong><button id="svClose">닫기</button></div>
@@ -1809,6 +1811,47 @@ function makeImgProc(CFG, mk, hooks = {}) {
     return [];
   }
 
+  // 미리보기 아래 인식된 글자: 찾은 말을 형광펜으로 칠해 보여 줌. 칠한 곳 수를 돌려줌
+  function pvTextShow(p, terms) {
+    const box = $('pvText'); box.textContent = ''; if (!p) return 0;
+    let count = 0;
+    p.layers.forEach((L, li) => {
+      if (li) box.append('\n──────── 2차 판독 ────────\n');
+      let spans = [];
+      for (const t of terms) {
+        const q = normalize(t).out; if (!q) continue;
+        let i = L.out.indexOf(q), got = [];
+        while (i !== -1) { got.push([L.map[i], L.map[i + q.length - 1] + 1]); i = L.out.indexOf(q, i + q.length); }
+        if (!got.length && $('fuzzy').checked) {
+          const qj = normalize(t, true).out, k = tolerance(qj.length);
+          if (k > 0) { if (!L.j) L.j = normalize(L.text, true); got = fuzzyFind(L.j.out, qj, k).map(h => [L.j.map[h.s], L.j.map[h.e - 1] + 1]); }
+        }
+        spans = spans.concat(dropJunk(p, L, got));
+      }
+      spans.sort((a, b) => a[0] - b[0]);
+      let at = 0;
+      for (const [s, e] of spans) {
+        if (s < at) continue;               // 겹치면 앞의 것만
+        box.append(L.text.slice(at, s));
+        const m = document.createElement('mark'); m.textContent = L.text.slice(s, e); box.append(m); at = e; count++;
+      }
+      box.append(L.text.slice(at));
+    });
+    requestAnimationFrame(pvTextScroll);
+    return count;
+  }
+  function pvTextScroll() {     // 글자 보기를 열면 처음 찾은 곳이 보이게
+    const box = $('pvText'), first = box.querySelector('mark');
+    if (first && box.clientHeight) box.scrollTop = Math.max(0, first.offsetTop - 40);
+  }
+  async function copyText(text, btn, label) {
+    try { await navigator.clipboard.writeText(text); }
+    catch (e) { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
+    btn.textContent = '복사했습니다'; setTimeout(() => { btn.textContent = label; }, 1500);
+  }
+  window.__lastClip = () => lastClip;   // 점검용
+  let lastClip = '';
+
   let pvSeq = 0, pvCur = null;
   // idx: 검색 결과 목록에서의 차례. 'keep' 이면 결과 위치는 그대로 두고 쪽만 넘김
   async function preview(d, n, raw, idx) {
@@ -1821,7 +1864,9 @@ function makeImgProc(CFG, mk, hooks = {}) {
     $('pvPos').textContent = navI >= 0 ? `결과 ${navI + 1}/${nav.length}` : '';
     const onHit = navI >= 0 && nav[navI] && nav[navI].d === d && nav[navI].n === n;
     if (navI >= 0 && !onHit) $('pvPos').textContent = `(결과 ${navI + 1}/${nav.length} 근처)`;
-    $('pvText').textContent = pages[n - 1] ? pages[n - 1].layers.map(L => L.text).join('\n──────── 2차 판독 ────────\n') : '';
+    const tn = pvTextShow(pages[n - 1], raw ? [raw].concat(curTerms.filter(t => t !== raw)) : curTerms);
+    $('pvTextSum').textContent = '이 페이지에서 인식된 글자 보기' + (tn ? ` (찾은 말 ${tn}곳 표시)` : '');
+    $('pvCopy').disabled = !pages[n - 1]; $('pvCopy').textContent = '이 쪽 글자 복사';
     const dlg = $('dlg'); if (!dlg.open) dlg.showModal();
     $('pvNote').textContent = ''; $('pvSave').disabled = !d.pdf;
     const det = $('pvText').closest('details');
@@ -1992,11 +2037,10 @@ function makeImgProc(CFG, mk, hooks = {}) {
     const k = { ArrowLeft: () => go(-1), ArrowRight: () => go(1), PageUp: () => page(-1), PageDown: () => page(1), '+': () => setZoom(zoom + 0.5), '=': () => setZoom(zoom + 0.5), '-': () => setZoom(zoom - 0.5), '0': () => setZoom(1) }[e.key];
     if (k && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); k(); }
   });
-  $('copyRes').onclick = async () => {
-    try { await navigator.clipboard.writeText(lastCopy); }
-    catch (e) { const t = document.createElement('textarea'); t.value = lastCopy; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
-    $('copyRes').textContent = '복사했습니다'; setTimeout(() => { $('copyRes').textContent = '결과 복사'; }, 1500);
-  };
+  $('pvText').closest('details').addEventListener('toggle', pvTextScroll);
+  $('copyRes').onclick = () => copyText(lastCopy, $('copyRes'), '결과 복사');
+  // 이 쪽 글자 복사: "글자 저장"과 같은 글(1차 판독 결과)을 쪽 하나만
+  $('pvCopy').onclick = () => { const p = pvCur && pvCur.d.pages[pvCur.n - 1]; if (p) copyText(lastClip = p.layers[0].text.trim(), $('pvCopy'), '이 쪽 글자 복사'); };
   if (early) { pick(early); early = null; }
   gpuShow();
   setTimeout(prewarm, 0);              // 화면 동작을 다 연결한 뒤에 준비 시작
