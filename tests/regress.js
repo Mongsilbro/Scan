@@ -73,10 +73,20 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
     check(/문서 쪽 번호/.test(csv[0]) && csv.some(r => /^의료기기 기반구축,table2\.pdf,3,33,/.test(r)) && csv.some(r => /^수소연료 인력양성,table2\.pdf,1,,/.test(r)), `CSV에 문서 쪽 번호 칸 (${csv.slice(1).map(r => r.split(',').slice(2, 4).join('/')).join(' ')})`);
     const lab = await t.evaluate(() => window.__labels()[0].map(x => x.join('→')).join(' '));
     check(lab === '2→32 3→33 4→34 5→35 6→36', `쪽 번호 읽기: ${lab}`);
+    // 표 행 복사: 찾은 말이 든 행을 칸마다 탭으로 나눠 복사. 괄호를 1·] 로 읽은 금액 "(6,606)" "(35,456)"도 바로잡아야 함
+    console.log('표 행 복사');
+    for (const [q, cell, amt] of [['의료기기 기반구축', '의료기기', '(8,000)'], ['국가로봇 기술개발', '국가로봇', '(6,606)'], ['지능형 공정용 소재개발', '지능형', '(35,456)']]) {
+      await t.fill('#q', q); await t.waitForFunction(x => document.getElementById('summary').textContent.includes(x), q);
+      await t.click('#hits .hit .row-copy'); await t.waitForFunction(() => /복사했습니다/.test(document.querySelector('#hits .row-copy').textContent));
+      const c = await t.evaluate(() => navigator.clipboard.readText()), cells = c.split('\t');
+      check(!c.includes('\n') && cells.length === 4 && cells[1].startsWith(cell) && cells[1].endsWith(amt) && /부$/.test(cells[2]) && /복사한 행\(1\)/.test(await t.textContent('#hits .row-note')), `"${q}" 행 복사: ${c.replace(/\t/g, ' │ ').slice(0, 70)}`);
+    }
     // hard2: 적힌 번호가 PDF 쪽과 같으면 따로 보이지 않음
     await analyze('hard2.pdf', '?nocache=1');
     await t.fill('#q', '"제11장"'); await t.waitForFunction(() => /제11장/.test(document.getElementById('summary').textContent));
     check(!/문서 쪽 번호/.test(await t.textContent('#hits')), '번호가 PDF 쪽과 같으면 따로 안 보임');
+    await t.click('#hits .hit .row-copy'); await t.waitForFunction(() => /표가 아니라/.test(document.querySelector('#hits .row-copy').textContent));
+    { const c = await t.evaluate(() => navigator.clipboard.readText()); check(/제\s*11\s*장/.test(c) && !c.includes('\t') && !c.includes('\n'), `표가 아닌 쪽은 찾은 줄만 복사: ${c.slice(0, 40)}`); }
   }
 
   console.log('결과 저장');

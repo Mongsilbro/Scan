@@ -39,6 +39,8 @@ async function run(label, args, query) {
   check((await t.$$('#hits canvas.strip')).length >= 2, '찾은 곳 그림');
   await t.click('#copyRes'); await t.waitForTimeout(200);
   check(/쪽/.test(await t.evaluate(() => navigator.clipboard.readText())), '결과 복사');
+  await t.click('#hits .hit .row-copy'); await t.waitForFunction(() => !document.querySelector('#hits .row-copy').disabled && !/행 복사/.test(document.querySelector('#hits .row-copy').textContent), null, { timeout: 10000 }).catch(() => {});
+  check(/계약/.test(await t.evaluate(() => navigator.clipboard.readText())), '행 복사(표 다시 찾기)');
 
   await (await t.$('#hits .chip')).click(); await t.waitForTimeout(1500);
   check(/노란 상자/.test(await t.textContent('#pvNote')), '미리보기·위치 표시');
