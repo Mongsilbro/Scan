@@ -127,7 +127,7 @@
       <li><b>찾기</b> — 찾을 말을 적습니다. 띄어쓰기·대소문자는 무시합니다.
         <ul>
           <li>여러 낱말: <code>계약 기간, 손해배상</code> (쉼표로 나눔, 모두 들어 있는 쪽도 보여 줌)</li>
-          <li>목록 붙여 넣기: 엑셀 열이나 여러 줄 글을 복사해 붙여 넣으면 줄·칸마다 따로 찾습니다(쉼표로 이어짐). 못 찾은 말도 복사·엑셀 저장에 "없음"으로 남습니다. "말별 표 저장"은 말마다 한 줄(찾은 쪽 목록)로 저장해 원래 목록 옆에 붙이기 좋습니다.</li>
+          <li>목록 붙여 넣기: 엑셀 열이나 여러 줄 글을 복사해 붙여 넣으면 줄·칸마다 따로 찾습니다(쉼표로 이어짐). 못 찾은 말도 복사·엑셀 저장에 "없음"으로 남습니다. "말별 표 저장"은 말마다 한 줄(찾은 쪽 목록)로 저장해 원래 목록 옆에 붙이기 좋습니다. "찾은 행 저장"은 찾은 말이 든 표 행(사업명·금액·부처 등)을 모두 모아 칸마다 나눠 저장합니다.</li>
           <li>정확히 같은 것만: <code>"손해 배상"</code> · 그 말이 있는 쪽 빼기: <code>-계약기간</code></li>
           <li>글자가 조금 틀리게 인식된 비슷한 표현도 찾아 <code>3쪽 ?</code>처럼 따로 표시합니다.</li>
         </ul></li>
@@ -165,7 +165,7 @@
     </div>
     <div class="row"><label><input type="checkbox" id="fuzzy" checked> 글자가 조금 틀리게 인식된 비슷한 표현도 찾기</label></div>
     <div class="row" style="color:var(--muted);margin-top:4px">띄어쓰기와 영문 대소문자는 무시하고 찾습니다. 여러 낱말은 쉼표(,)로 나누면 따로 찾고 모두 들어 있는 쪽도 보여줍니다. "따옴표"로 감싸면 정확히 같은 것만, 앞에 -를 붙이면(-낱말) 그 말이 있는 쪽은 뺍니다. 파일을 여러 개 넣으면 모든 파일에서 찾습니다. 분석 중에도 검색할 수 있고 결과는 계속 갱신됩니다.</div>
-    <div class="sumrow"><div id="summary" role="status"></div><span class="sumbtns"><button id="saveRes" class="hidden" title="찾은 쪽만 새 PDF로 저장">찾은 쪽 저장</button><button id="tblRes" class="hidden" title="찾은 말마다 한 줄로(찾은 쪽 목록) 엑셀에서 열리는 CSV로 저장">말별 표 저장</button><button id="csvRes" class="hidden" title="파일·쪽·찾은 부분을 엑셀에서 열리는 CSV로 저장">엑셀로 저장</button><button id="copyRes" class="hidden" title="찾은 쪽 번호를 복사">결과 복사</button></span></div>
+    <div class="sumrow"><div id="summary" role="status"></div><span class="sumbtns"><button id="saveRes" class="hidden" title="찾은 쪽만 새 PDF로 저장">찾은 쪽 저장</button><button id="tblRes" class="hidden" title="찾은 말마다 한 줄로(찾은 쪽 목록) 엑셀에서 열리는 CSV로 저장">말별 표 저장</button><button id="rowsRes" class="hidden" title="찾은 말이 든 표 행을 모두 모아 칸마다 나눠 엑셀에서 열리는 CSV로 저장(표가 아니면 찾은 줄)">찾은 행 저장</button><button id="csvRes" class="hidden" title="파일·쪽·찾은 부분을 엑셀에서 열리는 CSV로 저장">엑셀로 저장</button><button id="copyRes" class="hidden" title="찾은 쪽 번호를 복사">결과 복사</button></span></div>
     <div id="resTools" class="row hidden">
       <label id="fFileWrap">파일 <select id="fFile"></select></label>
       <label>순서 <select id="fSort"><option value="page">쪽 순서</option><option value="count">많이 나온 순</option></select></label>
@@ -1594,7 +1594,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
     return found;
   }
   // 검색: 쉼표(,)로 나누면 여러 낱말을 따로 찾고, 모두 들어 있는 쪽도 보여줌. 파일이 여럿이면 파일별로
-  let nav = [], navI = -1, lastCopy = '', lastRows = [], lastTable = [], curTerms = [];
+  let nav = [], navI = -1, lastCopy = '', lastRows = [], lastTable = [], lastHits = [], curTerms = [];
   function search() {
     lastSearch = performance.now();
     if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }   // 지금 찾으므로 미뤄 둔 검색은 취소
@@ -1609,7 +1609,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
     const pos = parsed.filter(x => !x.neg), negs = parsed.filter(x => x.neg), terms = pos.map(x => x.t);
     curTerms = terms;
     $('resTools').classList.add('hidden');
-    hitsEl.innerHTML = ''; chipsEl.innerHTML = ''; nav = []; lastCopy = ''; lastRows = []; lastTable = []; $('tblRes').classList.add('hidden'); $('copyRes').classList.add('hidden'); $('saveRes').classList.add('hidden'); $('csvRes').classList.add('hidden');
+    hitsEl.innerHTML = ''; chipsEl.innerHTML = ''; nav = []; lastCopy = ''; lastRows = []; lastTable = []; lastHits = []; $('tblRes').classList.add('hidden'); $('rowsRes').classList.add('hidden'); $('copyRes').classList.add('hidden'); $('saveRes').classList.add('hidden'); $('csvRes').classList.add('hidden');
     const ds = docs.filter(d => d.pages && d.pages.some(Boolean));
     if (!ds.length || !parsed.length) { summaryEl.textContent = ''; return; }
     if (!terms.length) { summaryEl.textContent = '빼는 말(-낱말)만 있습니다. 찾을 말도 함께 적어 주세요.'; return; }
@@ -1666,7 +1666,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
         const labs = ex.filter(({ d, ns }) => ns.some(n => labelOf(d, n))).map(({ d, ns }) => pre(d) + ns.map(n => pageLabels(d).get(n) || '?').join(', ')).join(' / ');
         lastTable.push([t, np ? '있음' : nf ? '비슷한 표현만' : '없음', ex.map(({ d, ns }) => pre(d) + ns.join(', ')).join(' / '), labs, fz.map(({ d, ns }) => pre(d) + ns.join(', ')).join(' / '), np, nh]);
       }
-      if (terms.length > 1 && !np && !nf) { none.push(t); copy.push(`[${t}] 없음`); lastRows.push([t, '', '', '', '없음', 0, '']); }   // 목록으로 찾을 때 못 찾은 말도 복사·엑셀에 남김
+      if (terms.length > 1 && !np && !nf) { none.push(t); copy.push(`[${t}] 없음`); lastRows.push([t, '', '', '', '없음', 0, '']); lastHits.push({ t }); }   // 목록으로 찾을 때 못 찾은 말도 복사·엑셀에 남김
       for (const { d, found } of per) {
         if (!found.length) continue;
         const line = document.createElement('div'); line.className = 'chips';
@@ -1675,7 +1675,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
         if (box || multiDoc) chipsTo.appendChild(line); else for (const c of [...line.children]) chipsEl.appendChild(c);
         copy.push(`${terms.length > 1 ? `[${t}] ` : ''}${multiDoc ? d.name + ': ' : ''}${found.map(f => f.p.n + (f.fuzzy ? '?' : '')).join(', ')}쪽${labNote(d, found.map(f => f.p.n))}`);
         for (const f of found) {
-          hitsTo.appendChild(hitBlock(d, f, t, multiDoc));
+          hitsTo.appendChild(hitBlock(d, f, t, multiDoc)); lastHits.push({ t, d, f });
           const [s0, e0] = f.spans[0], a = Math.max(0, s0 - 40), z = Math.min(f.L.text.length, e0 + 40);
           lastRows.push([t, d.name, f.p.n, labelOf(d, f.p.n), f.fuzzy ? '비슷한 표현' : '정확히', f.spans.length, f.L.text.slice(a, z).replace(/\s+/g, ' ').trim()]);
         }
@@ -1695,6 +1695,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
     }
     lastCopy = copy.join('\n'); $('copyRes').classList.remove('hidden'); $('saveRes').classList.remove('hidden'); $('csvRes').classList.remove('hidden');
     $('tblRes').classList.toggle('hidden', !lastTable.length);
+    $('rowsRes').classList.toggle('hidden', !lastHits.some(x => x.d && x.d.pdf));
   }
   function chipFor(d, n, t, fuzzy) {
     const chip = document.createElement('button');
@@ -1797,16 +1798,33 @@ function makeImgProc(CFG, mk, hooks = {}) {
     const m = /^([(\[{]|1)?(\d{1,3}(?:,\d{3})+)([)\]}jJ|]|1)?$/.exec(s.replace(/\s+/g, ''));
     return m && (m[3] || (m[1] && m[1] !== '1')) ? '(' + m[2] + ')' : s;
   }
+  // 쪽의 표 칸(0~1 좌표). 같은 쪽에서 여러 말을 찾을 때(찾은 행 저장) 다시 그리지 않도록 최근 12쪽 기억
+  const CELLS = new Map();
+  function pageCells(d, p) {
+    const key = `${d.name}|${d.file ? d.file.size : 0}|${p.n}`;
+    let c = CELLS.get(key);
+    if (!c) {
+      c = (async () => {
+        const page = await d.pdf.getPage(p.n), cv = await renderToCanvas(page, CFG.dpi1 / 72, CFG.maxPx);
+        if (CFG.prep) enhance(cv);
+        const seg = segment(cv, CFG.dpi1), W = cv.width, H = cv.height; cv.width = cv.height = 0;
+        return seg ? seg.cells.map(c => ({ x0: c.x0 / W, y0: c.y0 / H, x1: c.x1 / W, y1: c.y1 / H })) : [];
+      })();
+      c.catch(() => CELLS.delete(key));
+      CELLS.set(key, c);
+      for (const k of [...CELLS.keys()].slice(0, Math.max(0, CELLS.size - 12))) CELLS.delete(k);
+    }
+    return c;
+  }
+  // 찾은 곳이 든 한 줄(표가 아닐 때 행 대신)
+  const lineAt = (L, s, e) => { const a = L.text.lastIndexOf('\n', s - 1) + 1, z = L.text.indexOf('\n', e); return L.text.slice(a, z < 0 ? undefined : z).replace(/\s+/g, ' ').trim(); };
   async function tableRows(d, p, t) {
     const key = `${d.name}|${d.file ? d.file.size : 0}|${p.n}|${p.layers.length}|${t}`;
     if (ROWS.has(key)) return ROWS.get(key);
     const L = p.layers.find(L => L.boxes && L.boxes.length), rs = locate(p, t);
     let out = null;
     if (d.pdf && L && rs.length && !p.layers.some(x => (x.boxes || []).some(b => b[6]))) {
-      const page = await d.pdf.getPage(p.n), cv = await renderToCanvas(page, CFG.dpi1 / 72, CFG.maxPx);
-      if (CFG.prep) enhance(cv);
-      const seg = segment(cv, CFG.dpi1), W = cv.width, H = cv.height; cv.width = cv.height = 0;
-      const cells = seg ? seg.cells.map(c => ({ x0: c.x0 / W, y0: c.y0 / H, x1: c.x1 / W, y1: c.y1 / H })) : [];
+      const cells = await pageCells(d, p);
       const inside = (c, x, y) => x >= c.x0 && x <= c.x1 && y >= c.y0 && y <= c.y1;
       // 글줄 글자: 숫자가 든 줄은 신경망 판독(쉼표·자릿수가 더 정확), 한글만인 줄은 같은 자리의 1차 판독(한글이 더 정확)을 쓰되 한글 사이 띄어쓰기는 지움
       const T = p.layers.find(x => x !== L && x.boxes && x.boxes.length), MODE = Q.get('rowsrc') || 'mix';
@@ -1841,7 +1859,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
     try { rows = await tableRows(d, p, t); } catch (e) { console.warn('표 행 찾기 실패', e); }
     btn.disabled = false;
     if (rows) { lastClip = rows.map(r => r.join('\t')).join('\n'); btn.title = '복사한 행: ' + rows.map(r => r.join(' | ')).join(' / '); }
-    else { const [s, e] = spans[0], a = L.text.lastIndexOf('\n', s - 1) + 1, z = L.text.indexOf('\n', e); lastClip = L.text.slice(a, z < 0 ? undefined : z).trim(); }
+    else lastClip = lineAt(L, spans[0][0], spans[0][1]);
     await copyText(lastClip, btn, '행 복사');
     if (!rows) btn.textContent = '표가 아니라 찾은 줄만 복사했습니다';
     const st = btn.closest('.hit') && btn.closest('.hit').querySelector('.row-note');
@@ -2091,6 +2109,24 @@ function makeImgProc(CFG, mk, hooks = {}) {
   $('csvRes').onclick = () => saveCsv([['찾은 말', '파일', '쪽', '문서 쪽 번호', '일치', '건수', '찾은 부분']].concat(lastRows), '찾기 결과');
   // 여러 낱말: 말마다 한 줄(찾은 쪽 목록) — 목록 대조용
   $('tblRes').onclick = () => saveCsv([['찾은 말', '결과', '찾은 쪽', '문서 쪽 번호', '비슷한 표현 쪽', '쪽 수', '건수']].concat(lastTable), '말별 찾은 쪽');
+  // 찾은 행 저장: 결과마다 찾은 말이 든 표 행을 칸마다 나눠 한 CSV로(표가 아니면 찾은 줄). 목록으로 찾으면 금액까지 한 번에 대조
+  $('rowsRes').onclick = async () => {
+    const btn = $('rowsRes'), hits = lastHits.slice(), out = []; let maxC = 1;
+    btn.disabled = true;
+    try {
+      for (let i = 0; i < hits.length; i++) {
+        const { t, d, f } = hits[i];
+        if (!d) { out.push([t, '', '', '', '없음']); continue; }
+        btn.textContent = `행 읽는 중 ${i + 1}/${hits.length}…`;
+        const pre = [t, d.name, f.p.n, labelOf(d, f.p.n), f.fuzzy ? '비슷한 표현' : '정확히'];
+        let rows = null;
+        try { rows = d.pdf ? await tableRows(d, f.p, t) : null; } catch (e) { console.warn('표 행 찾기 실패', e); }
+        if (!rows) rows = [...new Set(f.spans.map(([s, e]) => lineAt(f.L, s, e)))].map(x => [x]);
+        for (const r of rows) { out.push(pre.concat(r)); maxC = Math.max(maxC, r.length); }
+      }
+      saveCsv([['찾은 말', '파일', '쪽', '문서 쪽 번호', '일치'].concat(Array.from({ length: maxC }, (_, i) => `칸${i + 1}`))].concat(out), '찾은 행');
+    } finally { btn.disabled = false; btn.textContent = '찾은 행 저장'; }
+  };
   $('svPages').oninput = svCheck; $('svFile').onchange = svCheck; $('svSplit').onchange = $('svOne').onchange = svCheck;
   $('svGo').onclick = savePages; $('svClose').onclick = () => $('saveDlg').close();
   $('svPages').onkeydown = e => { if (e.key === 'Enter' && !$('svGo').disabled) savePages(); };

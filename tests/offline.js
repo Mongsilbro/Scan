@@ -41,6 +41,8 @@ async function run(label, args, query) {
   check(/쪽/.test(await t.evaluate(() => navigator.clipboard.readText())), '결과 복사');
   await t.click('#hits .hit .row-copy'); await t.waitForFunction(() => !document.querySelector('#hits .row-copy').disabled && !/행 복사/.test(document.querySelector('#hits .row-copy').textContent), null, { timeout: 10000 }).catch(() => {});
   check(/계약/.test(await t.evaluate(() => navigator.clipboard.readText())), '행 복사(표 다시 찾기)');
+  { const [dl] = await Promise.all([t.waitForEvent('download'), t.click('#rowsRes')]); const r = fs.readFileSync(await dl.path(), 'utf8');
+    check(/^\ufeff찾은 말,파일,쪽,문서 쪽 번호,일치,칸1/.test(r) && /계약/.test(r) && /보증금/.test(r), `찾은 행 저장(${r.split('\r\n').length - 1}줄)`); }
 
   await (await t.$('#hits .chip')).click(); await t.waitForTimeout(1500);
   check(/노란 상자/.test(await t.textContent('#pvNote')), '미리보기·위치 표시');

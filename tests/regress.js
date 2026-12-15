@@ -81,12 +81,24 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
       const c = await t.evaluate(() => navigator.clipboard.readText()), cells = c.split('\t');
       check(!c.includes('\n') && cells.length === 4 && cells[1].startsWith(cell) && cells[1].endsWith(amt) && /부$/.test(cells[2]) && /복사한 행\(1\)/.test(await t.textContent('#hits .row-note')), `"${q}" 행 복사: ${c.replace(/\t/g, ' │ ').slice(0, 70)}`);
     }
+    // 찾은 행 저장: 목록의 말마다 표 행을 칸마다 나눠 한 CSV로, 못 찾은 말은 '없음'
+    {
+      await t.fill('#q', '의료기기 기반구축, 국가로봇 기술개발, 수소연료 인력양성, 없는말'); await t.waitForFunction(() => /낱말 4개/.test(document.getElementById('summary').textContent));
+      const t0 = Date.now(), [dl] = await Promise.all([t.waitForEvent('download', { timeout: 60000 }), t.click('#rowsRes')]);
+      const rows = require('fs').readFileSync(await dl.path(), 'utf8').replace(/^\ufeff/, '').split(/\r\n/).map(r => r.split(','));
+      const row = q => rows.filter(r => r[0] === q);
+      const ok = rows[0].slice(0, 6).join(',') === '찾은 말,파일,쪽,문서 쪽 번호,일치,칸1' && row('의료기기 기반구축').length === 1 && row('의료기기 기반구축')[0].slice(1, 4).join('/') === 'table2.pdf/3/33'
+        && row('국가로봇 기술개발').length >= 1 && rows.some(r => r[0] === '없는말' && r[4] === '없음') && row('의료기기 기반구축')[0].join(',').includes('기반구축 (8,000)') && row('국가로봇 기술개발').some(r => r.join(',').includes('기술개발 (6,606)')) && row('수소연료 인력양성').some(r => r.join(',').includes('(61,821)'));
+      check(ok && await t.$eval('#rowsRes', e => !e.disabled && e.textContent === '찾은 행 저장'), `찾은 행 저장 (${((Date.now() - t0) / 1000).toFixed(1)}초): ${rows.slice(1).map(r => r.slice(5).join(' ')).join(' | ').slice(0, 120)}`);
+    }
     // hard2: 적힌 번호가 PDF 쪽과 같으면 따로 보이지 않음
     await analyze('hard2.pdf', '?nocache=1');
     await t.fill('#q', '"제11장"'); await t.waitForFunction(() => /제11장/.test(document.getElementById('summary').textContent));
     check(!/문서 쪽 번호/.test(await t.textContent('#hits')), '번호가 PDF 쪽과 같으면 따로 안 보임');
     await t.click('#hits .hit .row-copy'); await t.waitForFunction(() => /표가 아니라/.test(document.querySelector('#hits .row-copy').textContent));
     { const c = await t.evaluate(() => navigator.clipboard.readText()); check(/제\s*11\s*장/.test(c) && !c.includes('\t') && !c.includes('\n'), `표가 아닌 쪽은 찾은 줄만 복사: ${c.slice(0, 40)}`); }
+    { const [dl] = await Promise.all([t.waitForEvent('download'), t.click('#rowsRes')]); const r = require('fs').readFileSync(await dl.path(), 'utf8').replace(/^\ufeff/, '').split(/\r\n/);
+      check(r.length === 2 && /^제11장,hard2\.pdf,7,,정확히,.*제\s*11\s*장/.test(r[1]), `표가 아닌 쪽은 찾은 행 저장에 찾은 줄: ${r[1].slice(0, 50)}`); }
   }
 
   console.log('결과 저장');
