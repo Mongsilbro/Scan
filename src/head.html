@@ -120,7 +120,7 @@
   <details class="guide">
     <summary>사용법 보기</summary>
     <ol>
-      <li><b>파일 넣기</b> — PDF를 끌어다 놓거나 눌러서 고릅니다. 여러 개를 한꺼번에 넣으면 차례로 분석합니다. 한 번 분석한 파일은 이 브라우저에 결과가 저장되어 다음에는 바로 열립니다.</li>
+      <li><b>파일 넣기</b> — PDF를 끌어다 놓거나 눌러서 고릅니다. 여러 개를 한꺼번에 넣으면 차례로 분석합니다. 한 번 분석한 파일은 이 브라우저에 결과가 저장되어 다음에는 바로 열립니다. 수백 쪽 문서는 "분석할 쪽"에 <code>30-60, 75</code>처럼 적으면 그 쪽만 분석합니다(나중에 넓히면 새 쪽만 더 분석).</li>
       <li><b>찾기</b> — 찾을 말을 적습니다. 띄어쓰기·대소문자는 무시합니다.
         <ul>
           <li>여러 낱말: <code>계약 기간, 손해배상</code> (쉼표로 나눔, 모두 들어 있는 쪽도 보여 줌)</li>
@@ -152,6 +152,7 @@
           <option value="eng">영어</option>
         </select>
       </label>
+      <label title="수백 쪽 문서에서 필요한 부분만 분석해 시간을 줄입니다. 비우면 전체. 나중에 범위를 넓히면 이미 분석한 쪽은 그대로 두고 나머지만 분석합니다">분석할 쪽 <input type="text" id="range" placeholder="전체 (예: 30-60, 75)" autocomplete="off" size="16"></label>
       <label><input type="checkbox" id="force"> 글자 정보가 있어도 항상 OCR 사용</label>
       <button id="stop" class="hidden">중지</button>
     </div>

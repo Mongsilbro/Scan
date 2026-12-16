@@ -104,6 +104,10 @@ async function run(label, args, query) {
   await t.fill('#q', '손해 배상'); await t.waitForTimeout(400);
   check((await t.$$eval('#chips .chip', e => e.map(x => x.textContent))).includes('3쪽'), '이전에 분석한 파일을 원본 없이 불러와 찾기');
   await t.click('#clearCache');
+  // 분석할 쪽: 적은 쪽만 분석
+  await t.goto(html + '?nocache=1&rg=1' + query); await t.fill('#range', '3'); await t.setInputFiles('#file', path.join(FX, 'scan.pdf'));
+  await t.waitForFunction(() => /분석 완료|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
+  check(/분석 완료: 3쪽 \(1쪽, 전체 3쪽 중\)/.test(await t.textContent('#status')), '분석할 쪽만 분석');
 
   check(!errs.length, '오류 없음' + (errs.length ? ': ' + errs.slice(0, 3).join(' | ') : ''));
   check(!outside.length, `파일 밖으로 나간 요청 ${outside.length}건` + (outside.length ? ': ' + [...new Set(outside)].slice(0, 5).join(', ') : ''));

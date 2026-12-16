@@ -123,7 +123,7 @@
   <details class="guide">
     <summary>사용법 보기</summary>
     <ol>
-      <li><b>파일 넣기</b> — PDF를 끌어다 놓거나 눌러서 고릅니다. 여러 개를 한꺼번에 넣으면 차례로 분석합니다. 한 번 분석한 파일은 이 브라우저에 결과가 저장되어 다음에는 바로 열립니다.</li>
+      <li><b>파일 넣기</b> — PDF를 끌어다 놓거나 눌러서 고릅니다. 여러 개를 한꺼번에 넣으면 차례로 분석합니다. 한 번 분석한 파일은 이 브라우저에 결과가 저장되어 다음에는 바로 열립니다. 수백 쪽 문서는 "분석할 쪽"에 <code>30-60, 75</code>처럼 적으면 그 쪽만 분석합니다(나중에 넓히면 새 쪽만 더 분석).</li>
       <li><b>찾기</b> — 찾을 말을 적습니다. 띄어쓰기·대소문자는 무시합니다.
         <ul>
           <li>여러 낱말: <code>계약 기간, 손해배상</code> (쉼표로 나눔, 모두 들어 있는 쪽도 보여 줌)</li>
@@ -148,6 +148,7 @@
     </div>
     <input type="file" id="file" accept="application/pdf,.pdf" class="hidden" multiple>
     <div class="row">
+      <label title="수백 쪽 문서에서 필요한 부분만 분석해 시간을 줄입니다. 비우면 전체. 나중에 범위를 넓히면 이미 분석한 쪽은 그대로 두고 나머지만 분석합니다">분석할 쪽 <input type="text" id="range" placeholder="전체 (예: 30-60, 75)" autocomplete="off" size="16"></label>
       <label><input type="checkbox" id="force"> 글자 정보가 있어도 항상 OCR 사용</label>
       <label><input type="checkbox" id="fine" checked> 정밀 판독 (1차 판독 뒤 신경망 엔진으로 한 번 더 읽음. 끄면 약 3배 빠르지만 영어·숫자·흐린 글자를 많이 놓침 — 켜 두기를 권함)</label>
       <button id="stop" class="hidden">중지</button>
@@ -1037,12 +1038,24 @@ function makeImgProc(CFG, mk, hooks = {}) {
       await new Promise(ok => { tx.oncomplete = ok; tx.onerror = ok; });
     } catch (e) { console.warn('결과 저장 실패', e); }
   }
+  async function cacheDel(keys) {
+    try { const db = await idb(); const tx = db.transaction('docs', 'readwrite'); for (const k of keys) tx.objectStore('docs').delete(k); await new Promise(ok => { tx.oncomplete = ok; tx.onerror = ok; }); } catch (e) {}
+  }
   async function cacheAll() {
     try { const db = await idb(); return await new Promise(ok => { const r = db.transaction('docs').objectStore('docs').getAll(); r.onsuccess = () => ok(r.result || []); r.onerror = () => ok([]); }); }
     catch (e) { return []; }
   }
   async function cacheClear() {
     try { const db = await idb(); const tx = db.transaction('docs', 'readwrite'); tx.objectStore('docs').clear(); await new Promise(ok => { tx.oncomplete = ok; tx.onerror = ok; }); } catch (e) {}
+  }
+
+  // 저장된 결과 → 쪽 배열(쪽 번호 자리에. 일부 쪽만 분석한 결과면 나머지는 빈칸)
+  const revive = recPages => { const a = []; for (const p of recPages) a[p.n - 1] = { n: p.n, src: p.src, fin: true, layers: p.layers.map(L => Object.assign({ text: L.t, boxes: L.b || null }, normalize(L.t))) }; return a; };
+  // 분석할 쪽 칸: "30-60, 75" → 쪽 번호 배열(이 파일 쪽 수 안만). 비었거나 알아볼 수 있는 쪽이 없으면 null(전체)
+  function rangePages(total) {
+    const str = $('range').value.trim(); if (!str) return null;
+    const ns = [...new Set(parseRanges(str, Infinity).groups.flat())].filter(n => n <= total).sort((a, b) => a - b);
+    return ns.length && ns.length < total ? ns : null;
   }
 
   // ---------- 분석 ----------
@@ -1052,30 +1065,42 @@ function makeImgProc(CFG, mk, hooks = {}) {
     curFile = file; pages = []; total = 0; pdf = null; running = true;
     curDoc = docs.find(d => d.file === file);
     if (!curDoc) { curDoc = { file, name: file.name }; docs.push(curDoc); }
-    Object.assign(curDoc, { pages, total: 0, pdf: null, state: 'run', note: '', p2: '' });
+    const prev = curDoc.opts && curDoc.pages ? { pages: curDoc.pages, opts: curDoc.opts } : null;   // 앞서 판독을 마친 쪽(범위를 바꾸거나 넓힐 때 다시 읽지 않음)
+    Object.assign(curDoc, { pages, total: 0, pdf: null, state: 'run', note: '', p2: '', goal: 0 });
     const me = curDoc; renderDocs();
     bar.classList.remove('hidden'); bar.value = 0; $('stop').classList.remove('hidden');
     setStatus('PDF를 여는 중…'); search();
     try {
       const data = await file.arrayBuffer();
       const optsKey = ($('force').checked ? 'F' : '-') + ($('fine').checked ? 'P' : '-');
-      const key = Q.get('nocache') ? null : await fileKey(data.slice(0), optsKey);
-      for (const x of docs.filter(x => x.saved && x !== me && (x.key === key || (x.name === me.name && x.total)))) docs.splice(docs.indexOf(x), 1);
+      const key0 = Q.get('nocache') ? null : await fileKey(data.slice(0), optsKey);
+      for (const x of docs.filter(x => x.saved && x !== me && ((key0 && x.key.startsWith(key0)) || (x.name === me.name && x.total)))) docs.splice(docs.indexOf(x), 1);
       const doc = await pdfjsLib.getDocument({ data, CMapReaderFactory: EmbeddedCMaps, cMapPacked: true }).promise;
       if (my !== runId) return;
       pdf = doc; total = doc.numPages; bar.max = total; me.pdf = doc; me.total = total;
-      if (key) {
-        const hit = await cacheGet(key);
-        if (my !== runId) return;
-        if (hit && hit.total === total) {
-          pages = hit.pages.map(p => ({ n: p.n, src: p.src, layers: p.layers.map(L => Object.assign({ text: L.t, boxes: L.b || null }, normalize(L.t))) }));
-          running = false; bar.value = total; $('stop').classList.add('hidden');
-          me.pages = pages; me.state = 'done'; me.note = '저장된 결과'; me.key = key;
-          const when = new Date(hit.at).toLocaleString();
-          setStatus(`${docPrefix(me)}저장해 둔 분석 결과를 불러왔습니다 (전체 ${total}쪽, ${when} 분석) · 바로 검색할 수 있습니다`, 'ok');
-          search(); runNext(); return;
-        }
+      const R = rangePages(total), rTxt = R ? compress(R) : '', want = R || Array.from({ length: total }, (_, i) => i + 1);
+      if (prev && prev.opts === optsKey) prev.pages.forEach((p, i) => { if (p && p.fin && i < total) pages[i] = p; });   // 판독을 마친 쪽은 그대로
+      me.opts = optsKey;
+      // 저장된 결과: 전체 결과가 있거나 적은 쪽을 모두 담은 결과가 있으면 그것을 불러옴. 일부만 담은 결과들은 그 쪽을 다시 읽지 않는 데 씀
+      const recs = key0 ? (await cacheAll()).filter(r => r.total === total && (r.key === key0 || r.key.startsWith(key0 + '|'))).sort((a, b) => b.pages.length - a.pages.length) : [];
+      if (my !== runId) return;
+      const covers = r => { const has = new Set(r.pages.map(p => p.n)); return want.every(n => has.has(n)) && pages.every((p, i) => !p || has.has(i + 1)); };
+      const hit = recs.find(r => r.key === key0) || recs.find(covers);
+      if (hit) {
+        pages = revive(hit.pages);
+        running = false; bar.value = total; $('stop').classList.add('hidden');
+        const nGot = hit.pages.length, ns = compress(hit.pages.map(p => p.n));
+        me.pages = pages; me.state = 'done'; me.note = nGot < total ? `${ns}쪽만 · 저장된 결과` : '저장된 결과'; me.key = hit.key;
+        const when = new Date(hit.at).toLocaleString();
+        setStatus(`${docPrefix(me)}저장해 둔 분석 결과를 불러왔습니다 (${nGot < total ? `${ns}쪽, ${nGot}/${total}쪽` : `전체 ${total}쪽`}, ${when} 분석) · 바로 검색할 수 있습니다`, 'ok');
+        search(); runNext(); return;
       }
+      for (const r of recs) for (const p of revive(r.pages)) if (p && !pages[p.n - 1]) pages[p.n - 1] = p;
+      const todo = want.filter(n => !pages[n - 1]);
+      // 저장 열쇠: 일부 쪽만 분석했으면 끝에 그 쪽 목록을 붙임
+      const own = pages.map((p, i) => p ? i + 1 : 0).filter(Boolean).concat(todo);
+      const key = key0 && (own.length < total ? key0 + '|' + compress(own) : key0);
+      me.goal = pages.filter(Boolean).length + todo.length; bar.max = todo.length;
       const lang = 'kor', force = $('force').checked, fine = $('fine').checked;
       await resetPool(lang); analyzedLang = lang;
       let next = 1, done = 0, ocrCount = 0, ocrStart = 0, nnDone = 0, engineNote = '';
@@ -1083,8 +1108,8 @@ function makeImgProc(CFG, mk, hooks = {}) {
       // 1단계: 글자 정보가 있으면 그대로, 없으면 빠른 엔진(Tesseract)으로 전체를 훑음 → 바로 검색 가능
       // 2단계: 신경망 엔진(PP-OCRv5)으로 스캔 쪽을 다시 읽어 결과를 보강
       const ocrPages = [], confOf = {};
-      const nWork = Math.min(CFG.workers, total);
-      const nnOn = fine && NN.ok;
+      const nWork = Math.min(CFG.workers, todo.length);
+      const nnOn = fine && NN.ok && todo.length > 0;
       const pool2 = nnOn ? nnPool(() => my === runId) : null;
       // 그래픽카드는 CPU 작업자에 더해 하나. 준비돼 있으면 1차 판독 중에도 끝난 쪽부터 바로 읽음
       if (pool2 && GPU.state !== 'off') pool2.add(gpuStart().then(w => w || Promise.reject(new Error(GPU.why))), true);
@@ -1106,7 +1131,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
       };
       const loop1 = async slot => {
         while (my === runId) {
-          const n = next++; if (n > total) break;
+          const n = todo[next++ - 1]; if (n === undefined) break;
           const page = await doc.getPage(n);
           let text = '', text2 = '', src = 'text', tboxes = [];
           if (!force) {
@@ -1144,11 +1169,11 @@ function makeImgProc(CFG, mk, hooks = {}) {
           const layers = [Object.assign({ text, boxes: tboxes }, normalize(text))];
           if (text2) layers.push(Object.assign({ text: text2 }, normalize(text2)));
           pages[n - 1] = { n, src, layers };
-          if (src === 'ocr' && pool2 && confOf[n] < CFG.skip2) { ready2.push(n); poke(); }
+          if (src === 'ocr' && pool2 && confOf[n] < CFG.skip2) { ready2.push(n); poke(); } else pages[n - 1].fin = true;   // fin: 이 쪽 판독을 마침(2차까지)
           done++; if (!t1) bar.value = done;
           let left = '';
-          if (ocrCount >= 2) left = ' · 1차 ' + fmtLeft((performance.now() - ocrStart) / 1000 / ocrCount * (total - done));
-          if (!t1) setStatus(`${docPrefix(me)}1차 판독: ${total}쪽 중 ${done}쪽 완료${left}`);
+          if (ocrCount >= 2) left = ' · 1차 ' + fmtLeft((performance.now() - ocrStart) / 1000 / ocrCount * (todo.length - done));
+          if (!t1) setStatus(`${docPrefix(me)}1차 판독: ${R ? `${rTxt}쪽(${todo.length}쪽)` : `${total}쪽`} 중 ${done}쪽 완료${left}`);
           searchSoon();
         }
         if (my !== runId) return;
@@ -1185,7 +1210,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
           } catch (e) { if (my !== runId) return; console.error(e); if (!nnDone) { NN.ok = false; engineNote = ' · 신경망 엔진을 쓸 수 없어 1차 판독 결과만 사용'; } }
           inflight--; poke();
           if (my !== runId) return;
-          if (r) { nnDone++; const p = pages[n - 1]; p.layers.unshift(Object.assign({ text: r.text, boxes: r.boxes }, normalize(r.text))); }
+          if (r) { nnDone++; const p = pages[n - 1]; p.layers.unshift(Object.assign({ text: r.text, boxes: r.boxes }, normalize(r.text))); p.fin = true; }
           done2++;
           if (t1) { bar.value = done2; status2(); }
           searchSoon();
@@ -1197,15 +1222,17 @@ function makeImgProc(CFG, mk, hooks = {}) {
       running = false;
       $('stop').classList.add('hidden');
       const sec = Math.round((performance.now() - t0) / 1000);
-      if (key && !engineNote) await cachePut({ key, at: Date.now(), name: file.name, total, pages: pages.map(p => ({ n: p.n, src: p.src, layers: p.layers.map(L => ({ t: L.text, b: L.boxes })) })) });
+      if (key && !engineNote) await cachePut({ key, at: Date.now(), name: file.name, total, pages: pages.filter(Boolean).map(p => ({ n: p.n, src: p.src, layers: p.layers.map(L => ({ t: L.text, b: L.boxes })) })) });
+      if (key && !engineNote) await cacheDel(recs.map(r => r.key).filter(k => k !== key));   // 이번 결과에 다 들어간 이전 일부 결과는 지움
       if (my !== runId) return;
       setTimeout(prewarm, 1500);        // 다음 파일을 위해 1차 엔진을 미리 준비
       let gpuNote = '';
       if (pool2 && pool2.st.gpuN) gpuNote = ` · 그래픽카드가 글줄 ${Math.round(pool2.st.gpuN / (pool2.st.gpuN + pool2.st.cpuN) * 100)}% 판독`;
       else if (pool2 && ocrCount && Q.get('debug')) gpuNote = ` · 그래픽카드 안 씀(${GPU.state === 'loading' ? '준비가 끝나기 전에 분석이 끝남' : GPU.why || pool2.st.gpuWhy || '쓸 일이 없었음'})`;   // 안 쓴 까닭은 아래 줄에 늘 보임
       if (key) { me.key = key; refreshSaved(); }
-      me.state = 'done'; me.note = sec + '초';
-      setStatus(`${docPrefix(me)}분석 완료: 전체 ${total}쪽 (OCR ${ocrCount}쪽, 글자 정보 사용 ${total - ocrCount}쪽) · ${sec}초${engineNote}${gpuNote}${Q.get('debug') ? ` · 화면 쪽 작업 ${Math.round((mainBusy - busy0) / 1000)}초` : ''}`, 'ok');
+      const got = pages.filter(Boolean), nOcr = got.filter(p => p.src === 'ocr').length, gTxt = got.length < total ? compress(got.map(p => p.n)) : '';
+      me.state = 'done'; me.note = (gTxt ? `${gTxt}쪽만 · ` : '') + sec + '초';
+      setStatus(`${docPrefix(me)}분석 완료: ${gTxt ? `${gTxt}쪽 (${got.length}쪽, 전체 ${total}쪽 중)` : `전체 ${total}쪽`} (OCR ${nOcr}쪽, 글자 정보 사용 ${got.length - nOcr}쪽) · ${sec}초${engineNote}${gpuNote}${Q.get('debug') ? ` · 화면 쪽 작업 ${Math.round((mainBusy - busy0) / 1000)}초` : ''}`, 'ok');
       search(); runNext();
     } catch (e) {
       if (my !== runId) return;
@@ -1241,7 +1268,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
       const nm = document.createElement('span'); nm.className = 'doc-name'; nm.textContent = d.name;
       const st = document.createElement('small');
       const n = (d.pages || []).filter(Boolean).length;
-      const prog = d.p2 ? `정밀 판독 ${d.p2}쪽` : `1차 판독 ${n}/${d.total}쪽`;
+      const prog = d.p2 ? `정밀 판독 ${d.p2}쪽` : `1차 판독 ${n}/${d.goal || d.total}쪽`;
       st.textContent = (d.state === 'run' && d.total ? prog : label[d.state] + (d.total ? ` · ${d.total}쪽` : '')) + (d.note && d.state !== 'err' ? ` · ${d.note}` : '');
       if (d.state === 'err') st.className = 'err';
       row.append(nm, st);
@@ -1279,8 +1306,8 @@ function makeImgProc(CFG, mk, hooks = {}) {
     const recs = (await cacheAll()).sort((a, b) => b.at - a.at);
     for (const r of recs) {
       if (docs.some(d => d.key === r.key)) continue;
-      const pages = r.pages.map(p => ({ n: p.n, src: p.src, layers: p.layers.map(L => Object.assign({ text: L.t, boxes: L.b || null }, normalize(L.t))) }));
-      docs.push({ file: null, pdf: null, name: r.name, key: r.key, saved: true, total: r.total, pages, state: 'saved', note: new Date(r.at).toLocaleDateString() + ' 분석 · 원본 없음' });
+      const pages = revive(r.pages), part = r.pages.length < r.total ? `${compress(r.pages.map(p => p.n))}쪽만 · ` : '';
+      docs.push({ file: null, pdf: null, name: r.name, key: r.key, saved: true, total: r.total, pages, state: 'saved', note: part + new Date(r.at).toLocaleDateString() + ' 분석 · 원본 없음' });
     }
     renderDocs(); search();
   }
@@ -1619,7 +1646,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
     $('fFileWrap').classList.toggle('hidden', ds.length < 2);
     const only = ds.length > 1 && fSel.value !== '' ? ds[+fSel.value] : null, byCount = $('fSort').value === 'count';
     const multiDoc = ds.length > 1, done = ds.reduce((s, d) => s + d.pages.filter(Boolean).length, 0), all = ds.reduce((s, d) => s + d.total, 0);
-    const partial = !running && !queue.length ? '' : done >= all && !queue.length ? ' (정밀 판독 중이라 결과가 더 나올 수 있습니다)' : ` (지금까지 분석한 ${done}쪽 기준)`;
+    const partial = !running && !queue.length ? (done < all ? ` (분석한 ${done}/${all}쪽 기준)` : '') : done >= all && !queue.length ? ' (정밀 판독 중이라 결과가 더 나올 수 있습니다)' : ` (지금까지 분석한 ${done}쪽 기준)`;
     // 빼는 말이 (정확히) 있는 쪽
     const excl = new Map(ds.map(d => [d, new Set(negs.flatMap(x => findIn(d, x.t, 0).map(f => f.p.n)))]));
     const view = only ? [only] : ds;
@@ -2055,6 +2082,15 @@ function makeImgProc(CFG, mk, hooks = {}) {
   };
   $('force').onchange = $('fine').onchange = () => {    // 설정이 바뀌면 목록의 파일을 모두 다시 분석
     if (!docs.length) return;
+    if (running) stopRun();
+    queue.splice(0); for (const d of docs.filter(x => x.file)) { d.state = 'wait'; d.note = ''; queue.push(d.file); }
+    renderDocs(); runNext();
+  };
+  $('range').onchange = () => {    // 분석할 쪽을 바꾸면 목록의 파일을 그 범위로 다시 분석(끝까지 분석한 쪽은 다시 읽지 않음)
+    const str = $('range').value.trim(), bad = str ? parseRanges(str, Infinity).bad : [];
+    $('range').setAttribute('aria-invalid', bad.length ? 'true' : 'false');
+    if (bad.length) { setStatus(`분석할 쪽을 알아볼 수 없습니다: ${bad.join(', ')} (예: 30-60, 75)`, 'err'); return; }
+    if (!docs.some(x => x.file)) return;
     if (running) stopRun();
     queue.splice(0); for (const d of docs.filter(x => x.file)) { d.state = 'wait'; d.note = ''; queue.push(d.file); }
     renderDocs(); runNext();

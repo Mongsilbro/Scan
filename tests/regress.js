@@ -26,8 +26,8 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
   await ctx.route(/^https?:/, r => { net++; r.abort(); });
   const t = await ctx.newPage();
   t.on('pageerror', e => { console.log('  ✗ 페이지 오류: ' + e.message); fails++; });
-  const analyze = async (file, query = '') => {
-    await t.goto(html + query);
+  const analyze = async (file, query = '') => {   // query 가 null 이면 지금 화면 그대로(설정을 미리 바꿔 둘 때)
+    if (query !== null) await t.goto(html + query);
     const t0 = Date.now();
     await t.setInputFiles('#file', path.join(FX, file));
     await t.waitForFunction(() => /분석 완료|불러왔습니다|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
@@ -108,6 +108,28 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
   check(/불러왔습니다/.test(again.status) && again.sec < 3, `다시 열면 저장된 결과 사용 (${first.sec.toFixed(1)}초 → ${again.sec.toFixed(1)}초)`);
   check(JSON.stringify(await pagesFor('손해 배상')) === '[3]', '저장된 결과로도 검색됨');
   await t.click('#clearCache');
+
+  console.log('분석할 쪽');
+  {
+    await t.goto(html); await t.click('#clearCache'); await t.waitForTimeout(200);
+    await t.fill('#range', '2');
+    const r1 = await analyze('scan.pdf', null);
+    check(/분석 완료: 2쪽 \(1쪽, 전체 3쪽 중\)/.test(r1.status), `적은 쪽만 분석: ${r1.status.slice(0, 40)}`);
+    check(JSON.stringify(await pagesFor('계약기간')) === '[2]' && JSON.stringify(await pagesFor('손해 배상')) === '[]' && /분석한 1\/3쪽 기준/.test(await t.textContent('#summary')), `범위 밖 쪽은 찾지 않고 요약에 표시: ${await t.textContent('#summary')}`);
+    await t.evaluate(() => { window.__st = []; new MutationObserver(() => window.__st.push(document.getElementById('status').textContent)).observe(document.getElementById('status'), { childList: true, characterData: true, subtree: true }); });
+    await t.fill('#range', '2-3'); await t.dispatchEvent('#range', 'change');
+    await t.waitForFunction(() => /분석 완료/.test(document.getElementById('status').textContent) && window.__st.length, null, { timeout: 600000 });
+    const st2 = await t.textContent('#status'), seen = await t.evaluate(() => window.__st.join(' | '));
+    check(/분석 완료: 2-3쪽 \(2쪽, 전체 3쪽 중\)/.test(st2) && /정밀 판독 1\/1쪽/.test(seen) && !/\d\/2쪽/.test(seen), `범위를 넓히면 새 쪽만 분석: ${st2.slice(0, 40)}`);
+    check(JSON.stringify(await pagesFor('손해 배상')) === '[3]' && JSON.stringify(await pagesFor('계약기간')) === '[2]', '넓힌 범위의 쪽도 찾음(앞서 분석한 쪽 그대로)');
+    check(/2-3쪽만/.test(await t.textContent('#docs .doc small')), '파일 목록에 분석한 쪽 표시');
+    await t.goto(html); await t.fill('#range', '3');
+    const r3 = await analyze('scan.pdf', null);
+    check(/불러왔습니다 \(2-3쪽, 2\/3쪽/.test(r3.status), `적은 쪽을 담은 저장된 결과를 불러옴: ${r3.status.slice(0, 40)}`);
+    await t.fill('#range', '가나'); await t.dispatchEvent('#range', 'change');
+    check(/알아볼 수 없습니다: 가나/.test(await t.textContent('#status')) && await t.getAttribute('#range', 'aria-invalid') === 'true', '알아볼 수 없는 쪽 적기 안내');
+    await t.click('#clearCache');
+  }
 
   console.log('여러 파일·여러 낱말');
   await t.goto(html + '?nocache=1');
