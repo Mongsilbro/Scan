@@ -131,6 +131,39 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
     await t.click('#clearCache');
   }
 
+  console.log('폴더째 넣기');
+  {
+    const os = require('os'), fs = require('fs');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-')), D = path.join(root, 'docs');
+    for (const [d, f] of [['2/deep', 'scan.pdf'], ['2', 'side.pdf'], ['10', 'scan.pdf']]) { fs.mkdirSync(path.join(D, d), { recursive: true }); fs.copyFileSync(path.join(FX, f), path.join(D, d, f)); }
+    fs.writeFileSync(path.join(D, 'note.txt'), 'x');
+    await t.goto(html + '?nocache=1'); await t.click('#stop').catch(() => {});
+    await t.setInputFiles('#dirIn', D);
+    await t.waitForFunction(() => document.querySelectorAll('#docs .doc').length === 3);
+    const names = await t.$$eval('#docs .doc-name', e => e.map(x => x.textContent).filter(Boolean)), sub = await t.textContent('#dropSub');
+    check(names.join(' | ') === 'docs/2/deep/scan.pdf | docs/2/side.pdf | docs/10/scan.pdf' && /폴더에서 PDF 3개 넣음 · PDF 아닌 파일 1개 건너뜀/.test(sub), `폴더 선택: 하위 폴더까지 경로 순(2 → 10), 같은 이름도 폴더 다르면 따로: ${names.join(' | ')} · ${sub.split(' · 파일을')[0]}`);
+    await t.click('#stop'); fs.rmSync(root, { recursive: true, force: true });
+    // 끌어다 놓기: 가짜 폴더 항목(읽기가 여러 번에 나눠 오는 경우 포함)
+    const b64 = fs.readFileSync(path.join(FX, 'side.pdf')).toString('base64');
+    await t.goto(html + '?nocache=1');
+    const dropDir = (b, n) => t.evaluate(([b, n]) => {
+      const bytes = Uint8Array.from(atob(b), c => c.charCodeAt(0));
+      const fileE = name => ({ isFile: true, name, file: ok => ok(new File([name.endsWith('.pdf') ? bytes : 'x'], name, { type: name.endsWith('.pdf') ? 'application/pdf' : 'text/plain' })) });
+      const dirE = (name, kids) => ({ isDirectory: true, name, createReader() { const parts = [kids.slice(0, 1), kids.slice(1), []]; let i = 0; return { readEntries: ok => setTimeout(() => ok(parts[i++] || [])) }; } });
+      const top = n ? dirE('폴더', [fileE('메모.txt'), dirE('하위', [fileE('나.pdf')]), fileE('가.pdf')]) : dirE('빈폴더', [fileE('메모.txt')]);
+      const ev = new Event('drop', { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'dataTransfer', { value: { files: [], items: [{ kind: 'file', webkitGetAsEntry: () => top }] } });
+      document.dispatchEvent(ev);
+    }, [b, n]);
+    await dropDir(b64, 0);     // 준비가 끝나기 전에 놓아도 기억했다가 처리
+    check(await t.waitForFunction(() => /폴더 안에 PDF 파일이 없습니다/.test(document.getElementById('status').textContent), null, { timeout: 60000 }).then(() => true, () => false), '빈 폴더 끌어다 놓기 안내');
+    await dropDir(b64, 1);
+    await t.waitForFunction(() => document.querySelectorAll('#docs .doc').length === 2 && [...document.querySelectorAll('#docs .doc small')].every(e => /완료/.test(e.textContent)), null, { timeout: 300000 });
+    const dn = await t.$$eval('#docs .doc-name', e => e.map(x => x.textContent).filter(Boolean));   // 맨 아래 '모든 파일' 줄의 빈 칸 빼고
+    await t.fill('#q', '보증금 반환 청구'); await t.waitForTimeout(400);
+    check(dn.join(' | ') === '폴더/가.pdf | 폴더/하위/나.pdf' && /폴더에서 PDF 2개 넣음 · PDF 아닌 파일 1개 건너뜀/.test(await t.textContent('#dropSub')) && (await t.$$('#chips .chips')).length === 2, `폴더 끌어다 놓기: 하위 폴더까지 분석·검색: ${dn.join(' | ')}`);
+  }
+
   console.log('여러 파일·여러 낱말');
   await t.goto(html + '?nocache=1');
   await t.setInputFiles('#file', [path.join(FX, 'scan.pdf'), path.join(FX, 'side.pdf')]);

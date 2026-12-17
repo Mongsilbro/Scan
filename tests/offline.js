@@ -109,6 +109,13 @@ async function run(label, args, query) {
   await t.waitForFunction(() => /분석 완료|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
   check(/분석 완료: 3쪽 \(1쪽, 전체 3쪽 중\)/.test(await t.textContent('#status')), '분석할 쪽만 분석');
 
+  // 폴더 선택: 하위 폴더 PDF까지 분석
+  { const os = require('os'), D = fs.mkdtempSync(path.join(os.tmpdir(), 'pfo-')); fs.mkdirSync(path.join(D, 'sub')); fs.copyFileSync(path.join(FX, 'side.pdf'), path.join(D, 'sub', 'side.pdf'));
+    await t.goto(html + '?nocache=1&dir=1' + query); await t.setInputFiles('#dirIn', D);
+    await t.waitForFunction(() => /분석 완료|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
+    await t.fill('#q', '보증금'); await t.waitForTimeout(400);
+    check(/sub\/side\.pdf/.test(await t.textContent('#docs')) && (await t.$$('#chips .chip')).length > 0, '폴더 선택(하위 폴더)으로 분석·검색'); fs.rmSync(D, { recursive: true, force: true }); }
+
   check(!errs.length, '오류 없음' + (errs.length ? ': ' + errs.slice(0, 3).join(' | ') : ''));
   check(!outside.length, `파일 밖으로 나간 요청 ${outside.length}건` + (outside.length ? ': ' + [...new Set(outside)].slice(0, 5).join(', ') : ''));
   await b.close();

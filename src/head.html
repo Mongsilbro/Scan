@@ -81,6 +81,7 @@
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   #docs { margin-top: 10px; display: grid; gap: 4px; }
   .doc { display: flex; align-items: center; gap: 10px; font-size: .9rem; border-bottom: 1px solid var(--line); padding: 4px 0; }
+  .doc-dir { font-weight: 400; color: var(--muted); }
   .doc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   .doc small { color: var(--muted); white-space: nowrap; }
   .doc small.err { color: var(--err); white-space: normal; }
@@ -141,10 +142,12 @@
     <div class="step">1. PDF 파일 선택</div>
     <div id="drop" tabindex="0" role="button">
       <strong id="dropTitle">여기를 눌러 PDF를 선택하거나, 파일을 끌어다 놓으세요</strong>
-      <span id="dropSub">스캔본 · 일반 PDF 모두 가능 · 여러 파일 한꺼번에 가능</span>
+      <span id="dropSub">스캔본 · 일반 PDF 모두 가능 · 여러 파일·폴더째 가능</span>
     </div>
     <input type="file" id="file" accept="application/pdf,.pdf" class="hidden" multiple>
+    <input type="file" id="dirIn" class="hidden" webkitdirectory multiple>
     <div class="row">
+      <button id="pickDir" type="button" title="폴더 안(하위 폴더 포함)의 PDF를 모두 넣습니다. 폴더를 끌어다 놓아도 됩니다">폴더 선택</button>
       <label>문서 언어
         <select id="lang">
           <option value="kor+eng" selected>한국어 + 영어</option>

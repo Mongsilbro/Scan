@@ -5,8 +5,14 @@
   $('pv').setAttribute('role', 'img'); $('pv').setAttribute('aria-label', '쪽 그림');
   const announcer = document.createElement('div'); announcer.className = 'sr-only'; announcer.setAttribute('role', 'status'); document.body.appendChild(announcer);
   function setStatus(msg, cls) { statusEl.textContent = msg; statusEl.className = cls || ''; if (cls) announcer.textContent = msg; }   // 완료·오류만 화면 읽기 프로그램에 알림
-  let early = null;                     // 준비가 끝나기 전에 고른 파일은 기억했다가 준비되면 분석
-  fileInput.onchange = () => { early = [...fileInput.files]; };
+  let early = null;                     // 준비가 끝나기 전에 고른 파일·폴더는 기억했다가 준비되면 분석
+  fileInput.onchange = () => { early = { files: [...fileInput.files] }; };
+  $('dirIn').onchange = () => { early = { files: [...$('dirIn').files], dir: true }; };
+  // 끌어다 놓은 항목은 놓는 순간에만 읽을 수 있어 바로 붙잡아 둠(폴더 항목 포함)
+  const grab = dt => ({ files: [...(dt.files || [])], ents: [...(dt.items || [])].map(it => it.kind === 'file' && it.webkitGetAsEntry ? it.webkitGetAsEntry() : null) });
+  let onDrop = g => { early = g; };
+  document.addEventListener('dragover', e => e.preventDefault());
+  document.addEventListener('drop', e => { e.preventDefault(); onDrop(grab(e.dataTransfer)); });
   const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
   // ---------- 내장 자원 ----------
@@ -685,6 +691,7 @@
   // ---------- 파일 목록 ----------
   const listEl = document.createElement('div'); listEl.id = 'docs'; $('drop').insertAdjacentElement('afterend', listEl);
   const baseTitle = document.title;
+  let pickNote = '';     // 폴더·여러 파일 넣을 때 몇 개 넣고 몇 개 건너뛰었는지
   function renderDocs() {
     // 브라우저 탭 제목에 진행 상황 (다른 탭에서 일하다가도 보이게)
     const waiting = queue.length, pct = bar.max ? Math.round(bar.value / bar.max * 100) : 0;
@@ -693,11 +700,12 @@
     savedBtn();
     if (!docs.length) return;
     $('dropTitle').textContent = docs.length === 1 ? docs[0].name : `파일 ${docs.length}개`;
-    $('dropSub').textContent = '파일을 더 넣으려면 다시 누르거나 끌어다 놓으세요 (여러 개 한꺼번에 가능)';
+    $('dropSub').textContent = (pickNote ? pickNote + ' · ' : '') + '파일을 더 넣으려면 다시 누르거나 끌어다 놓으세요 (여러 개·폴더째 가능)';
     const label = { wait: '대기', run: '분석 중', done: '완료', stop: '중지됨', err: '오류', saved: '저장된 결과' };
     for (const d of docs) {
       const row = document.createElement('div'); row.className = 'doc';
       const nm = document.createElement('span'); nm.className = 'doc-name'; nm.textContent = d.name;
+      if (d.dir) { const dd = document.createElement('span'); dd.className = 'doc-dir'; dd.textContent = d.dir + '/'; nm.prepend(dd); nm.title = d.dir + '/' + d.name; }
       const st = document.createElement('small');
       const n = (d.pages || []).filter(Boolean).length;
       const prog = d.p2 ? `정밀 판독 ${d.p2}쪽` : `1차 판독 ${n}/${d.goal || d.total}쪽`;
@@ -749,7 +757,7 @@
     if (d.saved) { docs.splice(docs.indexOf(d), 1); renderDocs(); search(); return; }
     docs.splice(docs.indexOf(d), 1);
     if (d.pdf && d.pdf !== pdf) d.pdf.destroy().catch(() => {});
-    if (!docs.length) { $('dropTitle').textContent = '여기를 눌러 PDF를 선택하거나, 파일을 끌어다 놓으세요'; $('dropSub').textContent = '스캔본 · 일반 PDF 모두 가능 · 여러 파일 한꺼번에 가능'; curFile = null; setStatus(''); bar.classList.add('hidden'); }
+    if (!docs.length) { $('dropTitle').textContent = '여기를 눌러 PDF를 선택하거나, 파일을 끌어다 놓으세요'; $('dropSub').textContent = '스캔본 · 일반 PDF 모두 가능 · 여러 파일·폴더째 가능'; pickNote = ''; curFile = null; setStatus(''); bar.classList.add('hidden'); }
     renderDocs(); search(); runNext();
   }
   // 인식된 글자를 쪽 표시와 함께 텍스트 파일로 (신경망 결과가 있으면 그것, 없으면 1차 결과)
@@ -1456,15 +1464,40 @@
   const setZoom = z => { zoom = Math.max(1, Math.min(3, Math.round(z * 4) / 4)); applyZoom(); };
 
   window.__pages = () => pages.map(p => p ? p.layers.map(L => L.text).join('\n=== 2차 ===\n') : '');   // 점검용
-  function pick(files) {
+  // 폴더째 넣기: 파일마다 폴더 안 경로(rel)를 붙여 받음. 하위 폴더까지, 경로 순(숫자는 크기 순)으로 분석
+  const relOf = f => f.__rel || f.webkitRelativePath || '';
+  const dirOf = f => relOf(f).split('/').slice(0, -1).join('/');
+  const byPath = new Intl.Collator('ko', { numeric: true }).compare;
+  function pick(files, fromDir) {
     files = [...(files || [])].filter(Boolean);
-    const ok = files.filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
-    if (!ok.length) { if (files.length) setStatus('PDF 파일만 사용할 수 있습니다.', 'err'); return; }
+    const isPdf = f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
+    let ok = files.filter(isPdf);
+    if (!ok.length) { if (files.length || fromDir) setStatus(fromDir ? '폴더 안에 PDF 파일이 없습니다.' : 'PDF 파일만 사용할 수 있습니다.', 'err'); return; }
+    if (ok.some(relOf)) ok = ok.slice().sort((a, b) => byPath(relOf(a) || a.name, relOf(b) || b.name));
+    let added = 0;
     for (const f of ok) {
-      if (docs.some(d => d.file && d.name === f.name && d.file.size === f.size && d.state !== 'err')) continue;   // 이미 목록에 있는 파일
-      docs.push({ file: f, name: f.name, pages: [], total: 0, state: 'wait', note: '' }); queue.push(f);
+      const dir = dirOf(f);
+      if (docs.some(d => d.file && d.name === f.name && d.file.size === f.size && (d.dir || '') === dir && d.state !== 'err')) continue;   // 이미 목록에 있는 파일
+      docs.push({ file: f, name: f.name, dir, pages: [], total: 0, state: 'wait', note: '' }); queue.push(f); added++;
     }
+    const skip = files.length - ok.length;
+    pickNote = fromDir || skip ? `${fromDir ? '폴더에서 ' : ''}PDF ${ok.length}개 넣음${added < ok.length ? `(새 파일 ${added}개)` : ''}` + (skip ? ` · PDF 아닌 파일 ${skip}개 건너뜀` : '') : '';
     renderDocs(); runNext();
+  }
+  // 끌어다 놓은 것 중 폴더는 안쪽(하위 폴더 포함) 파일을 모두 꺼냄
+  async function dropped(g) {
+    const ents = g.ents || [];
+    if (!ents.some(e => e && e.isDirectory)) return pick(g.files, g.dir);
+    const out = [], fileOf = e => new Promise((ok, no) => e.file(ok, no));
+    const readAll = r => new Promise((ok, no) => { const all = []; const step = () => r.readEntries(b => b.length ? (all.push(...b), step()) : ok(all), no); step(); });
+    async function walk(e, path) {
+      if (!e) return;
+      if (e.isFile) { try { const f = await fileOf(e); f.__rel = path + f.name; out.push(f); } catch (_) {} return; }
+      if (e.isDirectory) for (const c of await readAll(e.createReader())) await walk(c, path + e.name + '/');
+    }
+    setStatus('폴더 안 파일을 찾는 중…');
+    try { for (const e of ents) await walk(e, ''); } catch (e) { console.error(e); }
+    pick(out, true);
   }
 
   // ---------- 그래픽카드 ----------
@@ -1500,9 +1533,11 @@
   drop.onclick = () => fileInput.click();
   drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); } };
   fileInput.onchange = () => { pick(fileInput.files); fileInput.value = ''; };
+  $('pickDir').onclick = () => $('dirIn').click();
+  $('dirIn').onchange = () => { pick($('dirIn').files, true); $('dirIn').value = ''; };
   ['dragenter', 'dragover'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
-  document.addEventListener('drop', e => pick(e.dataTransfer.files));
+  onDrop = g => { dropped(g); };
   function stopRun() {
     runId++; if (NN.cancel) NN.cancel(); running = false; $('stop').classList.add('hidden');
     if (curDoc) { curDoc.state = 'stop'; curDoc.note = `${pages.filter(Boolean).length}/${total}쪽까지`; }
@@ -1612,7 +1647,7 @@
   $('copyRes').onclick = () => copyText(lastCopy, $('copyRes'), '결과 복사');
   // 이 쪽 글자 복사: "글자 저장"과 같은 글(1차 판독 결과)을 쪽 하나만
   $('pvCopy').onclick = () => { const p = pvCur && pvCur.d.pages[pvCur.n - 1]; if (p) copyText(lastClip = p.layers[0].text.trim(), $('pvCopy'), '이 쪽 글자 복사'); };
-  if (early) { pick(early); early = null; }
+  if (early) { dropped(early); early = null; }
   gpuShow();
   setTimeout(prewarm, 0);              // 화면 동작을 다 연결한 뒤에 준비 시작
 })();
