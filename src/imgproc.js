@@ -26,6 +26,38 @@ function makeImgProc(CFG, mk, hooks = {}) {
     ctx.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
     return c;
   }
+  // 쪽 전체 기울기 재기: 글자 점들을 여러 각도로 비스듬히 모았을 때 줄 경계가 가장 또렷한 각도(라디안, 오른쪽이 내려가면 +)
+  // 표 선·글줄이 가로로 놓인 쪽에서만 씀(누운 쪽은 따로 돌림). 점이 적거나 또렷함 차이가 없으면 0
+  function skewAngle(canvas) {
+    const s = Math.min(1, 800 / canvas.width), w = Math.max(8, Math.round(canvas.width * s)), h = Math.max(8, Math.round(canvas.height * s));
+    const c = mk(); c.width = w; c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true }); ctx.drawImage(canvas, 0, 0, w, h);
+    const d = ctx.getImageData(0, 0, w, h).data; c.width = c.height = 0;
+    let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 128) n++;
+    if (n < 1500 || n > w * h * 0.4) return 0;
+    const step = Math.max(1, Math.ceil(n / 150000)), xs = new Float32Array(Math.ceil(n / step)), ys = new Float32Array(xs.length); let m = 0, k = 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4] < 128 && k++ % step === 0) { xs[m] = x - w / 2; ys[m] = y; m++; }
+    const off = Math.ceil(w * 0.12) + 2, hist = new Float32Array(h + 2 * off);
+    const score = a => { const t = Math.tan(a); hist.fill(0);
+      for (let i = 0; i < m; i++) hist[(ys[i] - xs[i] * t + off) | 0]++;
+      let r = 0; for (let i = 1; i < hist.length; i++) { const v = hist[i] - hist[i - 1]; r += v * v; } return r; };
+    const D = Math.PI / 180, s0 = score(0); let best = 0, bs = s0;
+    for (let g = -6; g <= 6; g += 0.5) { const v = score(g * D); if (v > bs) { bs = v; best = g; } }
+    const c0 = best;
+    for (let g = c0 - 0.4; g <= c0 + 0.41; g += 0.1) { const v = score(g * D); if (v > bs) { bs = v; best = g; } }
+    return bs > s0 * 1.15 ? best * D : 0;
+  }
+  // 기울어진 쪽(CFG.deskew 도 이상, 0이면 끔)을 바로 세운 새 그림. { c, a } — a 는 돌린 각도(0이면 그대로 둔 것)
+  function deskew(canvas) {
+    const lim = CFG.deskew === undefined ? 0.8 : CFG.deskew; if (!lim) return { c: canvas, a: 0 };
+    const a = skewAngle(canvas);
+    if (Math.abs(a) < lim * Math.PI / 180) return { c: canvas, a: 0 };
+    const c = mk(); c.width = canvas.width; c.height = canvas.height;
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.translate(c.width / 2, c.height / 2); ctx.rotate(-a); ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+    return { c, a };
+  }
   // 글줄 방향 추정: 가로줄이면 행 방향 농도 변화가 크고, 옆으로 누운 스캔이면 열 방향 변화가 큼
   function linesAreVertical(canvas) {
     const s = 600 / Math.max(canvas.width, canvas.height);
@@ -332,5 +364,5 @@ function makeImgProc(CFG, mk, hooks = {}) {
     cx.putImageData(im, 0, 0); return c;
   }
 
-  return { enhance, rotated, linesAreVertical, segment, tableImages, textLines, orderLines, lineTensor, readLines, grayOf, canvasOf };
+  return { enhance, rotated, deskew, linesAreVertical, segment, tableImages, textLines, orderLines, lineTensor, readLines, grayOf, canvasOf };
 }

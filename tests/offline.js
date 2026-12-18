@@ -116,6 +116,13 @@ async function run(label, args, query) {
     await t.fill('#q', '보증금'); await t.waitForTimeout(400);
     check(/sub\/side\.pdf/.test(await t.textContent('#docs')) && (await t.$$('#chips .chip')).length > 0, '폴더 선택(하위 폴더)으로 분석·검색'); fs.rmSync(D, { recursive: true, force: true }); }
 
+  // 기울어진 쪽: 바로 세워 읽고 찾은 곳 상자 표시
+  await t.goto(html + '?nocache=1&sk=1' + query); await t.setInputFiles('#file', path.join(FX, 'skew.pdf'));
+  await t.waitForFunction(() => /분석 완료|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
+  await t.fill('#q', '국가로봇 실증지원'); await t.waitForTimeout(400);
+  { const ch = await t.$$eval('#chips .chip', e => e.map(x => x.textContent)); if (ch.length) { await (await t.$('#chips .chip')).click(); await t.waitForTimeout(1200); }
+    check(ch.some(c => /^1쪽/.test(c)) && /노란 상자/.test(await t.textContent('#pvNote')), `기울어진 쪽 바로 세워 찾기·위치 표시 (${ch})`); if (ch.length) await t.click('#pvClose'); }
+
   check(!errs.length, '오류 없음' + (errs.length ? ': ' + errs.slice(0, 3).join(' | ') : ''));
   check(!outside.length, `파일 밖으로 나간 요청 ${outside.length}건` + (outside.length ? ': ' + [...new Set(outside)].slice(0, 5).join(', ') : ''));
   await b.close();

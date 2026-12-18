@@ -13,6 +13,7 @@ const CASES = [
   ['side.pdf', [['보증금 반환 청구', [1]], ['deposit', [1]]]],                                  // 옆으로 누운 쪽(위→아래)
   ['side_up.pdf', [['보증금 반환 청구', [1]]]],                                                 // 옆으로 누운 쪽(아래→위)
   ['flip.pdf', [['스마트공장 인력양성', [1]]]],                                                 // 위아래가 뒤집힌 표
+  ['skew.pdf', [['첨단소재 국제협력', [1]], ['국가로봇 실증지원', [1]], ['지능형 국제협력', [2]]]],                // 4°(1쪽)·-3°(2쪽) 기울어진 표: 기울기를 바로잡지 않으면 앞의 둘은 못 찾음
   ['hard2.pdf', [['"제11장"', [7]], ['"200"', []], ['"1000"', []]]],                               // 2단·영어 섞임: 1차가 영어를 숫자로 잘못 읽은 잡티로 숫자 검색이 엉뚱한 쪽에 걸리지 않아야 함
 ];
 
@@ -321,6 +322,22 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
       check(/OCR 0쪽/.test(st) && got.includes(pg + '쪽') && /노란 상자/.test(await t2.textContent('#pvNote')), `${f}: 저장한 PDF를 다시 열면 OCR 없이 "${q}" → ${got} · 위치 표시`);
       await t2.close(); fs.unlinkSync(out);
     }
+  }
+
+  console.log('기울어진 쪽');
+  {
+    // skew.pdf = table2.pdf 1·2쪽을 가운데를 축으로 4°·-3° 돌린 것. 아래 기대 위치는 table2 의 상자 가운데
+    // (1쪽 0.316,0.581 / 2쪽 0.312,0.183)를 같은 각도로 돌린 자리. 찾은 곳 상자가 그 근처(쪽 크기의 1% 안)여야 함
+    await analyze('skew.pdf', '?nocache=1');
+    for (const [n, q, ex, ey] of [[1, '첨단소재 국제협력', 0.308, 0.572], [2, '(86,573)', 0.289, 0.190]]) {
+      await pagesFor(q);
+      const r = (await t.evaluate(([n, q]) => window.__locate(0, n, q), [n, q]))[0] || [0, 0, 0, 0], cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2;
+      check(Math.abs(cx - ex) < 0.01 && Math.abs(cy - ey) < 0.01, `${n}쪽 "${q}" 상자 가운데 ${cx.toFixed(3)},${cy.toFixed(3)} (기대 ${ex},${ey})`);
+      const rows = await t.evaluate(([n, q]) => window.__tableRows(0, n, q), [n, q]);
+      check(rows && rows.length === 1 && rows[0].length === 4 && /회계/.test(rows[0][0]) && /부$/.test(rows[0][2]) && /\(\d+,\d{3}\)/.test(rows[0][1]), `${n}쪽 "${q}" 표 행 ${JSON.stringify(rows)}`);
+    }
+    await t.goto(html + '?nocache=1&deskew=0'); await analyze('skew.pdf', null);
+    check((await pagesFor('국가로봇 실증지원')).length === 0, '기울기 바로잡기를 끄면(?deskew=0) 못 찾음 — 시험 문서가 기울기를 시험하는지 확인');
   }
 
   console.log('사용법');

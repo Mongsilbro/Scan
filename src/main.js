@@ -48,7 +48,8 @@
     skip2: +Q.get('skip2') || 100,          // 1차 신뢰도가 이 값 이상인 쪽은 2차 판독 생략   // 신경망 입력의 가로 압축(작을수록 빠름)
     table: Q.get('table') !== '0',        // 표 칸 단위 인식
     psmc: Q.get('psmc') || '6',           // 표 칸을 읽을 때의 방식
-    rot: Q.get('rot') === '1',            // 기울기 자동 보정
+    rot: Q.get('rot') === '1',            // Tesseract 자체 방향 자동 보정
+    deskew: Q.has('deskew') ? +Q.get('deskew') : 0.8,   // 쪽 전체가 이 각도(도) 이상 기울었으면 바로 세운 뒤 읽음. 0 = 끔
     chunk: +Q.get('chunk') || 8,          // 2차 판독에서 작업자에게 한 번에 넘기는 글줄 수
     ahead: Q.has('ahead') ? +Q.get('ahead') : 1,   // 2차에서 신경망 작업자 수보다 몇 쪽 더 미리 준비할지
     overlap: Q.get('overlap') !== '0',    // 1차 판독이 끝난 작업자부터 바로 2차 판독 시작
@@ -136,7 +137,21 @@
     if (Q.get('dumpg') && !flip) (window.__g = window.__g || []).push({ w: wout, g: g.slice() });   // 시험용: 신경망에 넣은 글줄 그림 저장
     if (Q.get('crops') && (window.__crops = window.__crops || []).length < +Q.get('crops')) { const c = document.createElement('canvas'); c.width = wout; c.height = 48; c.getContext('2d').drawImage(lineCv, 0, 0); window.__crops.push(c.toDataURL()); }
   } });
-  const { enhance, rotated, linesAreVertical, segment, tableImages } = IP;
+  const { enhance, rotated, deskew, linesAreVertical, segment, tableImages } = IP;
+  // 바로 세운 그림의 상자(픽셀) → 원래 쪽의 상자: 가운데 점을 되돌려 옮기고 크기는 그대로(노란 상자가 글줄 높이를 유지하도록)
+  function unskew(a, W, H, x0, y0, x1, y1) {
+    if (!a) return [x0, y0, x1, y1];
+    const c = Math.cos(a), s = Math.sin(a), mx = (x0 + x1) / 2 - W / 2, my = (y0 + y1) / 2 - H / 2;
+    const dx = W / 2 + mx * c - my * s - (x0 + x1) / 2, dy = H / 2 + mx * s + my * c - (y0 + y1) / 2;
+    const fx = Math.max(-x0 - dx, Math.min(0, W - x1 - dx)), fy = Math.max(-y0 - dy, Math.min(0, H - y1 - dy));   // 쪽 밖으로 나가지 않게
+    return [x0 + dx + fx, y0 + dy + fy, x1 + dx + fx, y1 + dy + fy];
+  }
+  // 원래 쪽의 점(0~1) → 바로 세운 그림의 점(0~1)
+  function skewFwd(a, W, H, x, y) {
+    if (!a) return [x, y];
+    const c = Math.cos(a), s = Math.sin(a), mx = x * W - W / 2, my = y * H - H / 2;
+    return [(W / 2 + mx * c + my * s) / W, (H / 2 - mx * s + my * c) / H];
+  }
   const OUT = { text: true, blocks: false, hocr: false, tsv: true };   // tsv: 낱말 위치 (미리보기 노란 상자·검색되는 PDF 에 씀)
   // Tesseract TSV → 글줄 [{ t, x0, y0, x1, y1 }] (그림 픽셀 좌표)
   function tsvLines(tsv) {
@@ -229,15 +244,18 @@
     if (remote) pr = await PREP.call('p1', canvas, { dpi, prep: CFG.prep, table: CFG.table, useTable: !knownDeg });
     else {
       if (CFG.prep) enhance(canvas);
-      const seg = CFG.table ? segment(canvas, dpi) : null;
-      pr = { img: canvas, table: seg && seg.cells.length && !knownDeg ? Object.assign(tableImages(seg), { sc: seg.sc }) : null };
+      let c = canvas, skew = 0; const vertical = linesAreVertical(c);
+      if (!vertical) { const r = deskew(c); if (r.a) { c.width = c.height = 0; c = r.c; skew = r.a; } }
+      c.vertical = vertical;
+      const seg = CFG.table ? segment(c, dpi) : null;
+      pr = { img: c, skew, table: seg && seg.cells.length && !knownDeg ? Object.assign(tableImages(seg), { sc: seg.sc }) : null };
     }
     if (Q.get('debug')) console.log(`1차 render ${(P1 - P0) | 0}ms 전처리·표 찾기${remote ? '(작업자)' : ''} ${(performance.now() - P1) | 0}ms`);
     const W1 = pr.img.width, H1 = pr.img.height;
     let res = pr.table ? await ocrTable(w, pr.table, psm) : null;
     if (!res) { await setPsm(w, psm); res = await ocrCanvas(w, pr.img, knownDeg); res.canvas = pr.img; }
     else free(pr.img);
-    res.W = W1; res.H = H1;
+    res.W = W1; res.H = H1; res.skew = pr.skew || 0;
     return res;
   }
 
@@ -393,12 +411,13 @@
   async function pageHandle(canvas, dpi, remote) {
     if (remote) {
       const pid = ++PREP.seq, r = await PREP.call('open2', canvas, { pid, dpi, prep: CFG.prep }), x = r.x;
-      return { vertical: r.vertical, W0: r.W0, H0: r.H0, turn: deg => PREP.send(x, { type: 'turn', pid, deg }),
+      return { vertical: r.vertical, skew: r.skew || 0, W0: r.W0, H0: r.H0, turn: deg => PREP.send(x, { type: 'turn', pid, deg }),
         read: sample => PREP.send(x, { type: 'read', pid, sample }).then(m => m.res), close: () => PREP.send(x, { type: 'close', pid }).catch(() => {}) };
     }
     if (CFG.prep) enhance(canvas);
-    let c = canvas;
-    return { vertical: linesAreVertical(c), W0: c.width, H0: c.height,
+    let c = canvas, skew = 0; const vertical = linesAreVertical(c);
+    if (!vertical) { const r = deskew(c); if (r.a) { c.width = c.height = 0; c = r.c; skew = r.a; } }
+    return { vertical, skew, W0: c.width, H0: c.height,
       turn: async deg => { const n = rotated(c, deg); c.width = c.height = 0; c = n; },
       read: async sample => IP.readLines(c, dpi, sample), close: () => { c.width = c.height = 0; } };
   }
@@ -440,7 +459,8 @@
       const back = (x, y) => { const Wr = res.W, Hr = res.H;      // 돌린 그림의 점 → 원래 쪽의 점
         return rot === 90 ? [y, Wr - x] : rot === 180 ? [Wr - x, Hr - y] : rot === 270 ? [Hr - y, x] : [x, y]; };
       res.boxes = res.boxes.map(([s, e, x0, y0, x1, y1]) => {
-        const a = back(x0, y0), b = back(x1, y1);
+        const p = back(x0, y0), q = back(x1, y1);
+        const [ax, ay, bx, by] = unskew(h.skew, W0, H0, Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])), a = [ax, ay], b = [bx, by];
         return [s, e, +(Math.min(a[0], b[0]) / W0).toFixed(4), +(Math.min(a[1], b[1]) / H0).toFixed(4), +(Math.max(a[0], b[0]) / W0).toFixed(4), +(Math.max(a[1], b[1]) / H0).toFixed(4), rot];
       });
     }
@@ -595,7 +615,7 @@
             text = r.text;
             if (r.lines && r.lines.length && !r.deg) {      // 낱말 위치가 있으면 글줄 단위 글자 + 위치 상자(0~1)
               text = ''; tboxes = [];
-              for (const L of r.lines) { if (text) text += '\n'; tboxes.push([text.length, text.length + L.t.length, +(L.x0 / r.W).toFixed(4), +(L.y0 / r.H).toFixed(4), +(L.x1 / r.W).toFixed(4), +(L.y1 / r.H).toFixed(4), 0]); text += L.t; }
+              for (const L of r.lines) { if (text) text += '\n'; const [x0, y0, x1, y1] = unskew(r.skew, r.W, r.H, L.x0, L.y0, L.x1, L.y1); tboxes.push([text.length, text.length + L.t.length, +(x0 / r.W).toFixed(4), +(y0 / r.H).toFixed(4), +(x1 / r.W).toFixed(4), +(y1 / r.H).toFixed(4), 0]); text += L.t; }
             } else tboxes = null;
             if (!r.table && text.replace(/\s/g, '').length < 250 && my === runId) { await setPsm(w, '6'); text2 = (await ocrCanvas(w, r.canvas, r.deg)).text; }
             if (r.canvas) r.canvas.width = r.canvas.height = 0;
@@ -1274,8 +1294,12 @@
       c = (async () => {
         const page = await d.pdf.getPage(p.n), cv = await renderToCanvas(page, CFG.dpi1 / 72, CFG.maxPx);
         if (CFG.prep) enhance(cv);
-        const seg = segment(cv, CFG.dpi1), W = cv.width, H = cv.height; cv.width = cv.height = 0;
-        return seg ? seg.cells.map(c => ({ x0: c.x0 / W, y0: c.y0 / H, x1: c.x1 / W, y1: c.y1 / H })) : [];
+        let g = cv, a = 0;
+        if (!linesAreVertical(cv)) { const r = deskew(cv); if (r.a) { cv.width = cv.height = 0; g = r.c; a = r.a; } }    // 분석 때처럼 기울기를 바로잡고 칸을 찾음
+        const seg = segment(g, CFG.dpi1), W = g.width, H = g.height; g.width = g.height = 0;
+        const cells = seg ? seg.cells.map(c => ({ x0: c.x0 / W, y0: c.y0 / H, x1: c.x1 / W, y1: c.y1 / H })) : [];
+        cells.fwd = (x, y) => skewFwd(a, W, H, x, y);     // 글줄 상자(원래 쪽 좌표) → 칸 좌표
+        return cells;
       })();
       c.catch(() => CELLS.delete(key));
       CELLS.set(key, c);
@@ -1292,7 +1316,7 @@
     let out = null;
     if (d.pdf && L && rs.length && !p.layers.some(x => (x.boxes || []).some(b => b[6]))) {
       const cells = await pageCells(d, p);
-      const inside = (c, x, y) => x >= c.x0 && x <= c.x1 && y >= c.y0 && y <= c.y1;
+      const inside = (c, x0, y0) => { const [x, y] = cells.fwd ? cells.fwd(x0, y0) : [x0, y0]; return x >= c.x0 && x <= c.x1 && y >= c.y0 && y <= c.y1; };
       // 글줄 글자: 숫자가 든 줄은 신경망 판독(쉼표·자릿수가 더 정확), 한글만인 줄은 같은 자리의 1차 판독(한글이 더 정확)을 쓰되 한글 사이 띄어쓰기는 지움
       const T = p.layers.find(x => x !== L && x.boxes && x.boxes.length), MODE = Q.get('rowsrc') || 'mix';
       const lineText = ([s, e, x0, y0, x1, y1], c) => {
@@ -1320,6 +1344,7 @@
     return out;
   }
   window.__tableRows = async (i, n, t) => tableRows(docs[i], docs[i].pages[n - 1], t);   // 점검용
+  window.__locate = (i, n, t) => locate(docs[i].pages[n - 1], t);   // 점검용: 찾은 곳 상자(0~1)
   async function copyRow(btn, d, p, t, L, spans) {
     btn.disabled = true; btn.textContent = '표 읽는 중…';
     let rows = null;
