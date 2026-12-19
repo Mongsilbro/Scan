@@ -40,6 +40,7 @@
     psm: Q.get('psm') || '3',             // 3 = 자동 레이아웃 분석(다단·표), 6 = 한 덩어리
     workers: +Q.get('workers') || autoWorkers,
     prep: Q.get('prep') !== '0',          // 배경 제거·대비 보정
+    white: Q.has('white') ? +Q.get('white') : 235,   // 배경 밝기가 이 값 이상(흰 종이)이면 대비 늘리기 생략. 0 = 늘 늘림
     psm2: Q.get('psm2') || '3',           // 정밀 인식 2차 판독의 레이아웃 방식
     engine: Q.get('engine') || 'nn',      // nn = 신경망(PP-OCRv5), tess = Tesseract
     gap: +Q.get('gap') || 1.1,            // 글줄 찾기: 같은 줄로 이어 붙일 최대 간격(글자 높이의 배수)

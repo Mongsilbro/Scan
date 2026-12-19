@@ -246,7 +246,9 @@ function makeImgProc(CFG, mk, hooks = {}) {
     acc = 0;
     for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * 0.5) { hi = v; break; } }
     hi = Math.max(lo + 1, hi - 6);
-    const ok = hi - lo >= 50;          // 대비가 거의 없는 쪽(빈 쪽, 어두운 바탕)은 흑백 변환만
+    // 대비가 거의 없는 쪽(빈 쪽, 어두운 바탕)과 종이가 이미 흰 쪽(배경 밝기 CFG.white 이상)은 흑백 변환만.
+    // 흰 종이에 흐리고 얇은 글씨를 늘리면 획 가장자리·잡티까지 진해져 오히려 덜 읽힘(시험: 68→71/84, 잡티 섞인 것 45→74/84)
+    const ok = hi - lo >= 50 && !(CFG.white && hi >= CFG.white);
     const lut = new Uint8ClampedArray(256);
     for (let v = 0; v < 256; v++) lut[v] = ok ? (v - lo) * 255 / (hi - lo) : v;
     for (let i = 0; i < d.length; i += 4) { const g = lut[d[i]]; d[i] = d[i + 1] = d[i + 2] = g; }
@@ -643,6 +645,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
     psm: Q.get('psm') || '3',             // 3 = 자동 레이아웃 분석(다단·표), 6 = 한 덩어리
     workers: +Q.get('workers') || autoWorkers,
     prep: Q.get('prep') !== '0',          // 배경 제거·대비 보정
+    white: Q.has('white') ? +Q.get('white') : 235,   // 배경 밝기가 이 값 이상(흰 종이)이면 대비 늘리기 생략. 0 = 늘 늘림
     psm2: Q.get('psm2') || '3',           // 정밀 인식 2차 판독의 레이아웃 방식
     engine: Q.get('engine') || 'nn',      // nn = 신경망(PP-OCRv5), tess = Tesseract
     gap: +Q.get('gap') || 1.1,            // 글줄 찾기: 같은 줄로 이어 붙일 최대 간격(글자 높이의 배수)

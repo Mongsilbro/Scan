@@ -12,7 +12,9 @@ function makeImgProc(CFG, mk, hooks = {}) {
     acc = 0;
     for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * 0.5) { hi = v; break; } }
     hi = Math.max(lo + 1, hi - 6);
-    const ok = hi - lo >= 50;          // 대비가 거의 없는 쪽(빈 쪽, 어두운 바탕)은 흑백 변환만
+    // 대비가 거의 없는 쪽(빈 쪽, 어두운 바탕)과 종이가 이미 흰 쪽(배경 밝기 CFG.white 이상)은 흑백 변환만.
+    // 흰 종이에 흐리고 얇은 글씨를 늘리면 획 가장자리·잡티까지 진해져 오히려 덜 읽힘(시험: 68→71/84, 잡티 섞인 것 45→74/84)
+    const ok = hi - lo >= 50 && !(CFG.white && hi >= CFG.white);
     const lut = new Uint8ClampedArray(256);
     for (let v = 0; v < 256; v++) lut[v] = ok ? (v - lo) * 255 / (hi - lo) : v;
     for (let i = 0; i < d.length; i += 4) { const g = lut[d[i]]; d[i] = d[i + 1] = d[i + 2] = g; }
