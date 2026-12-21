@@ -655,6 +655,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
     table: Q.get('table') !== '0',        // 표 칸 단위 인식
     psmc: Q.get('psmc') || '6',           // 표 칸을 읽을 때의 방식
     rot: Q.get('rot') === '1',            // Tesseract 자체 방향 자동 보정
+    smooth: Q.get('smooth') !== '0',      // 낮은 해상도 그림을 키울 때 부드럽게 (팩스급 2값 스캔)
     deskew: Q.has('deskew') ? +Q.get('deskew') : 0.8,   // 쪽 전체가 이 각도(도) 이상 기울었으면 바로 세운 뒤 읽음. 0 = 끔
     chunk: +Q.get('chunk') || 8,          // 2차 판독에서 작업자에게 한 번에 넘기는 글줄 수
     ahead: Q.has('ahead') ? +Q.get('ahead') : 1,   // 2차에서 신경망 작업자 수보다 몇 쪽 더 미리 준비할지
@@ -716,7 +717,8 @@ function makeImgProc(CFG, mk, hooks = {}) {
         langs.push({ code, data: langData[code] });
       }
       const w = await Tesseract.createWorker(langs, 1, { workerPath: url, workerBlobURL: false, cacheMethod: 'none' });
-      await w.setParameters({ tessedit_pageseg_mode: CFG.psm, user_defined_dpi: String(CFG.dpi) });
+      // debug_file: Tesseract 내부 진단 문구(아주 작은 얼룩 줄을 건너뛸 때의 'Image too small to scale' 등)를 콘솔 오류로 내보내지 않음 — 판독 결과와 무관
+      await w.setParameters({ tessedit_pageseg_mode: CFG.psm, user_defined_dpi: String(CFG.dpi), debug_file: '/dev/null' });
       w.__psm = CFG.psm;
       return w;
     })();
@@ -736,6 +738,10 @@ function makeImgProc(CFG, mk, hooks = {}) {
     canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // 쪽 해상도보다 낮은 그림(100dpi 팩스 등)을 pdf.js 는 키울 때 계단 모양(최근접)으로 그림 → 흑백 2값 글자 획이 들쭉날쭉해져 판독이 무너짐.
+    // 키우는 그림만 부드럽게(쌍선형) 키움. 줄이는 그림은 pdf.js 그대로. ?smooth=0 이면 예전대로
+    if (CFG.smooth) { const d = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, 'imageSmoothingEnabled');
+      if (d && d.set) Object.defineProperty(ctx, 'imageSmoothingEnabled', { get: () => d.get.call(ctx), set: () => d.set.call(ctx, true), configurable: true }); }
     await page.render({ canvasContext: ctx, viewport: vp }).promise;
     return canvas;
   }

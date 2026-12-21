@@ -15,6 +15,7 @@ const CASES = [
   ['flip.pdf', [['스마트공장 인력양성', [1]]]],                                                 // 위아래가 뒤집힌 표
   ['skew.pdf', [['첨단소재 국제협력', [1]], ['국가로봇 실증지원', [1]], ['지능형 국제협력', [2]]]],                // 4°(1쪽)·-3°(2쪽) 기울어진 표: 기울기를 바로잡지 않으면 앞의 둘은 못 찾음
   ['faint.pdf', [['바이오산업 공정용 소재개발', [1]], ['탄소중립 공정용 소재개발', [1]], ['첨단소재 국제협력', [1]]]],   // 흰 종이에 흐리고 얇은 글씨·잡티(table2 1·2쪽): 대비를 늘리면 셋 다 못 찾음
+  ['fax.pdf', [['수소연료 인력양성', [1]], ['스마트공장 인력양성', [1]], ['바이오산업 공정용 소재개발', [1]]]],   // 100dpi 흑백 2값 팩스급(table2 1·2쪽): 키울 때 부드럽게 하지 않으면 셋 다 못 찾음
   ['hard2.pdf', [['"제11장"', [7]], ['"200"', []], ['"1000"', []]]],                               // 2단·영어 섞임: 1차가 영어를 숫자로 잘못 읽은 잡티로 숫자 검색이 엉뚱한 쪽에 걸리지 않아야 함
 ];
 
@@ -344,6 +345,10 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
   console.log('흐린 글씨');
   await t.goto(html + '?nocache=1&white=0'); await analyze('faint.pdf', null);
   check((await pagesFor('바이오산업 공정용 소재개발')).length === 0, '흰 종이에도 대비를 늘리면(?white=0) 못 찾음 — 시험 문서가 흐린 글씨를 시험하는지 확인');
+
+  console.log('팩스급 2값 스캔');
+  await t.goto(html + '?nocache=1&smooth=0'); await analyze('fax.pdf', null);
+  check((await pagesFor('스마트공장 인력양성')).length === 0, '부드럽게 키우기를 끄면(?smooth=0) 못 찾음 — 시험 문서가 저해상도 2값 스캔을 시험하는지 확인');
 
   console.log('사용법');
   await t.goto(html); await t.click('.guide summary'); check(/검색되는 PDF/.test(await t.textContent('.guide')), '화면 안 사용법');
