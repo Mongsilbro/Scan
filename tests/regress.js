@@ -134,6 +134,48 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
     await t.click('#clearCache');
   }
 
+  console.log('중간 저장·이어서 분석');
+  {
+    const recs = () => t.evaluate(() => new Promise(ok => { const q = indexedDB.open('pdf-page-finder', 1); q.onsuccess = () => { const g = q.result.transaction('docs').objectStore('docs').getAll(); g.onsuccess = () => { q.result.close(); ok(g.result.map(r => ({ mid: r.key.endsWith('|~'), n: r.pages.length, fin: r.pages.filter(p => p.f !== 0).length }))); }; }; }));
+    const done = () => t.waitForFunction(() => /분석 완료|불러왔습니다|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
+    const KEYS = require('./fixtures/table2.json'), words = [...new Set(KEYS.flatMap(k => Array.isArray(k) ? k.filter(x => typeof x === 'string') : typeof k === 'string' ? [k] : Object.values(k).flat().filter(x => typeof x === 'string')))].slice(0, 12);
+    // 1) 분석하다 창이 닫힌 경우: 같은 파일을 다시 넣으면 읽은 쪽은 그대로 쓰고 이어서
+    await t.goto(html + '?prog=1'); await t.click('#clearCache'); await t.waitForTimeout(200);
+    await t.setInputFiles('#file', path.join(FX, 'table2.pdf'));
+    await t.waitForFunction(() => /정밀 판독 [2-5]\/6쪽/.test(document.getElementById('status').textContent), null, { timeout: 600000 }); await t.waitForTimeout(1200);
+    await t.goto('about:blank'); await t.goto(html + '?prog=1&re=1');
+    const mid = await recs();
+    check(mid.length === 1 && mid[0].mid && mid[0].n === 6 && mid[0].fin >= 1 && mid[0].fin < 6, `분석하다 창을 닫아도 읽은 데까지 저장됨: ${JSON.stringify(mid)}`);
+    await t.waitForSelector('.saved-row button'); await t.click('.saved-row button'); await t.waitForTimeout(300);
+    check(/분석하다 멈춤/.test(await t.textContent('#docs .doc small')), `원본 없이 불러온 중간 저장 표시: ${await t.textContent('#docs .doc small')}`);
+    await t.setInputFiles('#file', path.join(FX, 'table2.pdf')); await done();
+    const st = await t.textContent('#status');
+    check(/분석 완료: 전체 6쪽 \(OCR 6쪽/.test(st) && /앞서 읽어 둔 6쪽 이어서/.test(st) && (await t.$$('#docs .doc')).length === 1, `다시 넣으면 이어서 분석: ${st}`);
+    const after = await recs();
+    check(after.length === 1 && !after[0].mid && after[0].fin === 6, `끝나면 중간 저장은 지우고 전체 결과만 남김: ${JSON.stringify(after)}`);
+    const resumed = {}; for (const w of words) resumed[w] = await pagesFor(w);
+    // 2) 1차 판독 중 중지 → '이어서 분석' 단추 (저장을 안 쓰는 화면에서도), 한 번에 끝낸 결과와 같은지
+    await t.goto(html + '?nocache=1'); await t.setInputFiles('#file', path.join(FX, 'table2.pdf'));
+    await t.waitForFunction(() => /1차 판독: .* 중 [2-5]쪽/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
+    await t.click('#stop'); await t.waitForTimeout(300);
+    check(/중지됨/.test(await t.textContent('#docs .doc small')) && await t.textContent('.doc-go') === '이어서 분석', `중지하면 '이어서 분석' 단추: ${await t.textContent('#docs .doc small')}`);
+    await t.click('.doc-go'); await done();
+    const st2 = await t.textContent('#status');
+    check(/분석 완료: 전체 6쪽 \(OCR 6쪽/.test(st2) && /앞서 읽어 둔 [2-6]쪽 이어서/.test(st2), `이어서 분석 끝: ${st2}`);
+    const cont = {}; for (const w of words) cont[w] = await pagesFor(w);
+    await analyze('table2.pdf', '?nocache=1&one=1');
+    const whole = {}; for (const w of words) whole[w] = await pagesFor(w);
+    check(words.length === 12 && Object.values(whole).every(p => p.length) && JSON.stringify(resumed) === JSON.stringify(whole) && JSON.stringify(cont) === JSON.stringify(whole), `낱말 ${words.length}개 찾은 쪽이 한 번에 분석한 것과 같음`);
+    // 3) 여러 파일을 중지 → 모두 이어서, 중지한 파일을 다시 넣어도 이어서
+    await t.goto(html + '?nocache=1&two=1'); await t.setInputFiles('#file', [path.join(FX, 'scan.pdf'), path.join(FX, 'side.pdf')]);
+    await t.waitForSelector('#stop:not(.hidden)'); await t.click('#stop');
+    check(/2개 모두 이어서/.test(await t.textContent('.doc-go-all')), '여러 파일을 중지하면 모두 이어서 분석 단추');
+    await t.setInputFiles('#file', path.join(FX, 'side.pdf')); await t.click('.doc-go >> nth=0');
+    await t.waitForFunction(() => { const s = [...document.querySelectorAll('#docs .doc small')]; return s.length === 2 && s.every(e => /완료/.test(e.textContent)); }, null, { timeout: 600000 });
+    check((await pagesFor('보증금 반환 청구')).includes(1), '중지한 파일을 다시 넣어도 이어서 분석(목록에 두 번 안 생김)');
+    await t.goto(html); await t.click('#clearCache');
+  }
+
   console.log('폴더째 넣기');
   {
     const os = require('os'), fs = require('fs');

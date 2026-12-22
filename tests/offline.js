@@ -87,7 +87,7 @@ async function run(label, args, query) {
 
   // 검색되는 PDF: 옆으로 누운 side.pdf 를 저장해 다시 열면 OCR 없이 글자 정보만으로 찾혀야 함
   [dl] = await Promise.all([t.waitForEvent('download'), t.click('#docs .doc:nth-child(2) button:text("검색되는 PDF")')]);
-  const spPath = path.join(require('os').tmpdir(), 'offline-searchable.pdf'); await dl.saveAs(spPath);
+  const spPath = path.join(require('os').tmpdir(), `offline-searchable-${process.pid}.pdf`); await dl.saveAs(spPath);
   await t.goto(html + '?nocache=1&sp=1' + query); await t.setInputFiles('#file', spPath);
   await t.waitForFunction(() => /분석 완료|오류/.test(document.getElementById('status').textContent), null, { timeout: 300000 });
   const spSt = await t.textContent('#status'); await t.fill('#q', '보증금 반환 청구'); await t.waitForTimeout(400);
@@ -108,6 +108,15 @@ async function run(label, args, query) {
   await t.goto(html + '?nocache=1&rg=1' + query); await t.fill('#range', '3'); await t.setInputFiles('#file', path.join(FX, 'scan.pdf'));
   await t.waitForFunction(() => /분석 완료|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
   check(/분석 완료: 3쪽 \(1쪽, 전체 3쪽 중\)/.test(await t.textContent('#status')), '분석할 쪽만 분석');
+
+  // 중지 → 창을 닫았다가 다시 넣으면 이어서 분석(중간 저장)
+  await t.goto(html + '?mid=1' + query); await t.click('#clearCache'); await t.setInputFiles('#file', path.join(FX, 'scan.pdf'));
+  await t.waitForFunction(() => /1차 판독: .* 중 [1-3]쪽|정밀 판독/.test(document.getElementById('status').textContent), null, { timeout: 600000 }); await t.click('#stop'); await t.waitForTimeout(500);
+  await t.goto(html + '?mid=2' + query); await t.setInputFiles('#file', path.join(FX, 'scan.pdf'));
+  await t.waitForFunction(() => /분석 완료|불러왔습니다|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
+  await t.fill('#q', '손해 배상'); await t.waitForTimeout(400);
+  check(/분석 완료: 전체 3쪽.*앞서 읽어 둔 [1-3]쪽 이어서/.test(await t.textContent('#status')) && (await t.$$eval('#chips .chip', e => e.map(x => x.textContent))).includes('3쪽'), '중지한 뒤 다시 열어 이어서 분석: ' + await t.textContent('#status'));
+  await t.click('#clearCache');
 
   // 폴더 선택: 하위 폴더 PDF까지 분석
   { const os = require('os'), D = fs.mkdtempSync(path.join(os.tmpdir(), 'pfo-')); fs.mkdirSync(path.join(D, 'sub')); fs.copyFileSync(path.join(FX, 'side.pdf'), path.join(D, 'sub', 'side.pdf'));
@@ -141,8 +150,9 @@ async function run(label, args, query) {
 }
 
 (async () => {
-  await run('보통 (CPU)', [], '');
-  await run('그래픽카드 판독 강제 (소프트웨어 WebGPU)', ['--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader'], '&gpu=force');
+  const P = process.env.P;      // P=cpu | P=gpu 로 한쪽만(둘을 동시에 돌릴 때). 없으면 둘 다
+  if (P !== 'gpu') await run('보통 (CPU)', [], '');
+  if (P !== 'cpu') await run('그래픽카드 판독 강제 (소프트웨어 WebGPU)', ['--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader'], '&gpu=force');
   console.log(fails ? `실패 ${fails}건` : '모두 통과');
   process.exit(fails ? 1 : 0);
 })();
