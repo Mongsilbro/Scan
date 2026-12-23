@@ -1,6 +1,7 @@
 // 회귀 테스트: node tests/regress.js dist/pdf-page-finder.html
 // 네트워크를 모두 차단한 브라우저에서 시험용 PDF를 분석하고, 찾아야 할 쪽·위치 표시·결과 저장을 확인한다.
 // 실패가 하나라도 있으면 종료 코드 1.
+// P=1|2|3 으로 한 부분만(셋을 동시에 돌리면 빠름). 없으면 모두.
 const { chromium } = require('playwright');
 const path = require('path');
 const FX = path.join(__dirname, 'fixtures');
@@ -20,6 +21,8 @@ const CASES = [
 ];
 
 let fails = 0;
+const P = process.env.P, part = n => !P || P === String(n);
+if (P && !/^[123]$/.test(P)) { console.log('P 는 1, 2, 3 중 하나'); process.exit(1); }
 const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (!ok) fails++; };
 
 (async () => {
@@ -41,6 +44,7 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
     return (await t.$$eval('#chips .chip', els => els.map(e => parseInt(e.textContent, 10))));
   };
 
+  if (part(1)) {
   for (const [file, qs] of CASES) {
     console.log(file);
     const r = await analyze(file, '?nocache=1');
@@ -112,6 +116,8 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
   check(JSON.stringify(await pagesFor('손해 배상')) === '[3]', '저장된 결과로도 검색됨');
   await t.click('#clearCache');
 
+  }
+  if (part(3)) {
   console.log('분석할 쪽');
   {
     await t.goto(html); await t.click('#clearCache'); await t.waitForTimeout(200);
@@ -134,6 +140,8 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
     await t.click('#clearCache');
   }
 
+  }
+  if (part(2)) {
   console.log('중간 저장·이어서 분석');
   {
     const recs = () => t.evaluate(() => new Promise(ok => { const q = indexedDB.open('pdf-page-finder', 1); q.onsuccess = () => { const g = q.result.transaction('docs').objectStore('docs').getAll(); g.onsuccess = () => { q.result.close(); ok(g.result.map(r => ({ mid: r.key.endsWith('|~'), n: r.pages.length, fin: r.pages.filter(p => p.f !== 0).length }))); }; }; }));
@@ -176,6 +184,45 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
     await t.goto(html); await t.click('#clearCache');
   }
 
+  console.log('저장된 결과 다시 분석');
+  {
+    // 저장된 쪽의 판독 방식 번호(v)를 지우면 이 기능이 생기기 전에 저장된 결과와 같음
+    const recs = strip => t.evaluate(strip => new Promise(ok => { const q = indexedDB.open('pdf-page-finder', 1); q.onsuccess = () => { const tx = q.result.transaction('docs', 'readwrite'), st = tx.objectStore('docs'), g = st.getAll(); g.onsuccess = () => { if (strip) for (const r of g.result) { r.pages.forEach(p => delete p.v); st.put(r); } }; tx.oncomplete = () => { q.result.close(); ok(g.result.map(r => ({ key: r.key.split('|').slice(3).join('|'), vs: r.pages.map(p => p.v || 0) }))); }; }; }), strip);
+    const finish = () => t.waitForFunction(() => /분석 완료|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
+    const W = '스마트공장 인력양성';
+    await t.goto(html + '?smooth=0'); await t.click('#clearCache'); await t.waitForTimeout(200);
+    await analyze('fax.pdf', null); await recs(true);      // 저해상도 개선 전 방식으로 읽어 저장한 결과
+    const o = await analyze('fax.pdf', '?re=1');
+    check(/불러왔습니다/.test(o.status) && /다시 분석/.test(o.status) && /예전 판독 방식/.test(await t.textContent('#docs .doc small')) && (await pagesFor(W)).length === 0, `예전 판독 방식 결과면 다시 분석을 권함: ${await t.textContent('#docs .doc small')}`);
+    // 도중에 창을 닫아도 이전 결과는 남음
+    await t.click('.doc-re'); await t.waitForFunction(() => /정밀 판독/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
+    await t.click('#stop'); await t.waitForTimeout(300);
+    const kept = await recs(false);
+    check(kept.length === 1 && kept[0].key === '' && kept[0].vs.join() === '0,0', `다시 분석하다 멈춰도 이전 저장 결과는 그대로: ${JSON.stringify(kept)}`);
+    await t.click('.doc-go'); await finish();
+    check((await pagesFor(W)).includes(1) && /분석 완료: 전체 2쪽/.test(await t.textContent('#status')) && await t.$('.doc-re') === null, `멈춘 뒤 이어서 끝내면 못 찾던 "${W}"을 찾음`);
+    const now = await recs(false);
+    check(now.length === 1 && now[0].vs.every(v => v >= 1), `새 결과로 바꿔 저장: ${JSON.stringify(now)}`);
+    const n = await analyze('fax.pdf', '?re=2');
+    check(/불러왔습니다/.test(n.status) && !/다시 분석/.test(n.status) && !/예전/.test(await t.textContent('#docs .doc small')) && await t.textContent('.doc-re') === '다시 분석' && (await pagesFor(W)).includes(1), '새 방식 결과는 권하지 않음(단추만 있음)');
+    // 분석할 쪽을 적으면 그 쪽만 다시, 나머지는 그대로
+    await recs(true); await t.goto(html + '?re=3'); await t.fill('#range', '2'); await analyze('fax.pdf', null);
+    await t.click('.doc-re'); await finish();
+    const part = await recs(false);
+    check(part.length === 1 && part[0].key === '' && part[0].vs[0] === 0 && part[0].vs[1] >= 1 && (await pagesFor(W)).includes(1), `적은 쪽만 다시 읽고 나머지는 그대로: ${JSON.stringify(part)}`);
+    // 여러 파일
+    await t.goto(html + '?re=4'); await t.setInputFiles('#file', path.join(FX, 'side.pdf')); await finish(); await recs(true);
+    await t.goto(html + '?re=5'); await t.setInputFiles('#file', [path.join(FX, 'side.pdf'), path.join(FX, 'fax.pdf')]);
+    await t.waitForSelector('.doc-re-all', { timeout: 20000 }); check(/2개 모두 다시 분석/.test(await t.textContent('.doc-re-all')), await t.textContent('.doc-re-all'));
+    await t.click('.doc-re-all');
+    await t.waitForFunction(() => { const s = [...document.querySelectorAll('#docs .doc small')]; return s.length === 2 && s.every(e => /완료/.test(e.textContent) && /초$/.test(e.textContent)); }, null, { timeout: 600000 });
+    const both = await recs(false);
+    check(both.length === 2 && both.every(r => r.vs.every(v => v >= 1)), `모두 다시 분석: ${JSON.stringify(both)}`);
+    await t.click('#clearCache');
+  }
+
+  }
+  if (part(3)) {
   console.log('폴더째 넣기');
   {
     const os = require('os'), fs = require('fs');
@@ -395,6 +442,7 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
   console.log('사용법');
   await t.goto(html); await t.click('.guide summary'); check(/검색되는 PDF/.test(await t.textContent('.guide')), '화면 안 사용법');
 
+  }
   console.log('네트워크');
   check(net === 0, `외부 접속 시도 ${net}건`);
   await b.close();
