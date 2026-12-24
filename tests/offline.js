@@ -146,6 +146,13 @@ async function run(label, args, query) {
   await t.fill('#q', '수소연료 인력양성'); await t.waitForTimeout(400);
   { const ch = await t.$$eval('#chips .chip', e => e.map(x => x.textContent)); check(ch.some(c => /^1쪽/.test(c)), `팩스급 2값 스캔 찾기 (${ch})`); }
 
+  // 음영 칸(회색 바탕)·반전 칸(어두운 바탕에 흰 글씨): 바탕을 희게 되돌려 읽어 찾음
+  await t.goto(html + '?nocache=1&sh=1' + query); await t.setInputFiles('#file', path.join(FX, 'shade.pdf'));
+  await t.waitForFunction(() => /분석 완료|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
+  for (const [q, want] of [['소계 일반회계', '1쪽'], ['정책기획관', '2쪽']]) {
+    await t.fill('#q', q); await t.waitForTimeout(400);
+    const ch = await t.$$eval('#chips .chip', e => e.map(x => x.textContent)); check(ch.some(c => c.startsWith(want)), `음영 칸 찾기 "${q}" (${ch})`); }
+
   check(!errs.length, '오류 없음' + (errs.length ? ': ' + errs.slice(0, 3).join(' | ') : ''));
   check(!outside.length, `파일 밖으로 나간 요청 ${outside.length}건` + (outside.length ? ': ' + [...new Set(outside)].slice(0, 5).join(', ') : ''));
   await b.close();

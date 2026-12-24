@@ -53,6 +53,7 @@
     rot: Q.get('rot') === '1',            // Tesseract 자체 방향 자동 보정
     smooth: Q.get('smooth') !== '0',      // 낮은 해상도 그림을 키울 때 부드럽게 (팩스급 2값 스캔)
     deskew: Q.has('deskew') ? +Q.get('deskew') : 0.8,   // 쪽 전체가 이 각도(도) 이상 기울었으면 바로 세운 뒤 읽음. 0 = 끔
+    shade: Q.get('shade') !== '0',        // 음영 칸·반전 칸(어두운 바탕에 흰 글씨)의 바탕을 희게 되돌린 뒤 읽음
     chunk: +Q.get('chunk') || 8,          // 2차 판독에서 작업자에게 한 번에 넘기는 글줄 수
     ahead: Q.has('ahead') ? +Q.get('ahead') : 1,   // 2차에서 신경망 작업자 수보다 몇 쪽 더 미리 준비할지
     overlap: Q.get('overlap') !== '0',    // 1차 판독이 끝난 작업자부터 바로 2차 판독 시작
@@ -251,7 +252,7 @@
     let pr;     // { img: 정리한 쪽 그림, table: { rest, strips, restInk, sc } | null }
     if (remote) pr = await PREP.call('p1', canvas, { dpi, prep: CFG.prep, table: CFG.table, useTable: !knownDeg });
     else {
-      if (CFG.prep) enhance(canvas);
+      if (CFG.prep) enhance(canvas, dpi);
       let c = canvas, skew = 0; const vertical = linesAreVertical(c);
       if (!vertical) { const r = deskew(c); if (r.a) { c.width = c.height = 0; c = r.c; skew = r.a; } }
       c.vertical = vertical;
@@ -422,7 +423,7 @@
       return { vertical: r.vertical, skew: r.skew || 0, W0: r.W0, H0: r.H0, turn: deg => PREP.send(x, { type: 'turn', pid, deg }),
         read: sample => PREP.send(x, { type: 'read', pid, sample }).then(m => m.res), close: () => PREP.send(x, { type: 'close', pid }).catch(() => {}) };
     }
-    if (CFG.prep) enhance(canvas);
+    if (CFG.prep) enhance(canvas, dpi);
     let c = canvas, skew = 0; const vertical = linesAreVertical(c);
     if (!vertical) { const r = deskew(c); if (r.a) { c.width = c.height = 0; c = r.c; skew = r.a; } }
     return { vertical, skew, W0: c.width, H0: c.height,
@@ -481,7 +482,7 @@
   const CACHE_VER = 'v8';
   // 판독 방식 번호. 쪽마다 함께 저장해(번호가 없으면 0) 예전 방식으로 읽은 결과면 '다시 분석'을 권함.
   // 판독 결과가 좋아지게 고칠 때마다 1씩 올릴 것 (CACHE_VER 과 달리 저장된 결과는 그대로 쓸 수 있음)
-  const READ_VER = 1;
+  const READ_VER = 2;
   const oldRead = ps => (ps || []).some(p => p && p.src === 'ocr' && p.v < READ_VER);
   const idb = () => new Promise((ok, no) => {
     const r = indexedDB.open('pdf-page-finder', 1);
@@ -1351,7 +1352,7 @@
     if (!c) {
       c = (async () => {
         const page = await d.pdf.getPage(p.n), cv = await renderToCanvas(page, CFG.dpi1 / 72, CFG.maxPx);
-        if (CFG.prep) enhance(cv);
+        if (CFG.prep) enhance(cv, CFG.dpi1);
         let g = cv, a = 0;
         if (!linesAreVertical(cv)) { const r = deskew(cv); if (r.a) { cv.width = cv.height = 0; g = r.c; a = r.a; } }    // 분석 때처럼 기울기를 바로잡고 칸을 찾음
         const seg = segment(g, CFG.dpi1), W = g.width, H = g.height; g.width = g.height = 0;

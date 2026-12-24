@@ -2,7 +2,7 @@
 // mk(): 빈 캔버스 (화면 쪽은 <canvas>, 작업자는 OffscreenCanvas). hooks.line: 시험용 글줄 저장
 function makeImgProc(CFG, mk, hooks = {}) {
   // 흑백 변환 + 배경(종이색)을 흰색으로, 글자를 검게 늘려 대비를 높임
-  function enhance(canvas) {
+  function enhance(canvas, dpi) {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const im = ctx.getImageData(0, 0, canvas.width, canvas.height), d = im.data;
     const hist = new Uint32Array(256); const n = d.length / 4;
@@ -18,7 +18,76 @@ function makeImgProc(CFG, mk, hooks = {}) {
     const lut = new Uint8ClampedArray(256);
     for (let v = 0; v < 256; v++) lut[v] = ok ? (v - lo) * 255 / (hi - lo) : v;
     for (let i = 0; i < d.length; i += 4) { const g = lut[d[i]]; d[i] = d[i + 1] = d[i + 2] = g; }
+    if (CFG.shade) unshade(d, canvas.width, canvas.height, (dpi || 200) / 200);
     ctx.putImageData(im, 0, 0);
+  }
+  // 네모 창(한 변 k)의 닫힘(close: 최대→최소, 창보다 가는 어두운 것을 지움) 또는 열림(최소→최대, 창보다 가는 밝은 것을 지움). a 를 그 자리에서 고침
+  // 창 너비를 두 배씩 늘려 가며 이웃과 비교. 앞 단계는 오른쪽·아래로, 뒤 단계는 왼쪽·위로 봐서 자리가 밀리지 않음
+  function morph(a, W, H, k, close) {
+    const N = W * H;
+    for (const fwd of [true, false]) {
+      const max = close === fwd;
+      for (let len = 1; len < k;) {
+        const s = Math.min(len, k - len); len += s;
+        for (const v of [false, true]) {          // 가로, 세로
+          const o = v ? s * W : s, rows = v ? 1 : H, n = v ? N : W;
+          for (let y = 0; y < rows; y++) { const b = y * W, e = b + n - o;
+            if (fwd) { if (max) for (let i = b; i < e; i++) a[i] = Math.max(a[i], a[i + o]); else for (let i = b; i < e; i++) a[i] = Math.min(a[i], a[i + o]); }
+            else if (max) for (let i = b + n - 1; i >= b + o; i--) a[i] = Math.max(a[i], a[i - o]); else for (let i = b + n - 1; i >= b + o; i--) a[i] = Math.min(a[i], a[i - o]); }
+        }
+      }
+    }
+    return a;
+  }
+  // 음영 칸(회색·색 바탕)과 반전 칸(어두운 바탕에 흰 글씨)을 흰 바탕·검은 글씨로 되돌림. 음영이 없는 쪽은 아무것도 바꾸지 않음
+  // 그대로 두면 2값화할 때 바탕까지 글자로 잡혀 그 칸 글자가 통째로 빠짐
+  function unshade(d, W, H, sc) {
+    const T = 8, tw = Math.floor(W / T), th = Math.floor(H / T), LIGHT = 210, DARK = 110;
+    // 먼저 8픽셀 격자로 빠르게 살핌: 밝은 점이 하나도 없는 칸이 2x2 로 모인 곳이 있어야 함
+    const tm = new Uint8Array(tw * th);
+    for (let y = 0; y < th * T; y++) { const o = (y / T | 0) * tw, p = y * W; for (let x = 0; x < tw * T; x++) { const v = d[(p + x) * 4], t = o + (x >> 3); if (v > tm[t]) tm[t] = v; } }
+    let big = 0, dark = 0; for (let y = 1; y < th; y++) for (let x = 1; x < tw; x++) { const t = y * tw + x; if (tm[t] < LIGHT && tm[t - 1] < LIGHT && tm[t - tw] < LIGHT && tm[t - tw - 1] < LIGHT) { big++; if (Math.max(tm[t], tm[t - 1], tm[t - tw]) < DARK) dark++; } }
+    if (big < 12) return;
+    const N = W * H, g = new Uint8Array(N); for (let i = 0; i < N; i++) g[i] = d[i * 4];
+    if (dark >= 6) invertDark(g, W, H, sc, DARK);
+    // 바탕 밝기: 닫힘 연산(최대→최소)은 창보다 가는 글자 획·선만 지우고 음영 칸 모서리는 그대로 남김
+    const bg = morph(g.slice(), W, H, Math.max(9, Math.round(25 * sc)), true);
+    // 음영으로 볼 곳: 바탕이 중간 밝기이고 가로·세로가 어느 정도 되는 덩어리만(큰 제목 글자의 획 가장자리는 빼기)
+    const mask = new Uint8Array(N); for (let i = 0; i < N; i++) if (bg[i] >= 45 && bg[i] < LIGHT) mask[i] = 255;
+    morph(mask, W, H, Math.max(7, Math.round(15 * sc)), false);
+    for (let i = 0; i < N; i++) { const v = mask[i] ? Math.min(255, g[i] * 255 / bg[i]) : g[i], o = i * 4; d[o] = d[o + 1] = d[o + 2] = v; }
+  }
+  // 어두운 네모 바탕 안에 밝은 글씨가 있는 곳을 뒤집음. 위·아래 가장자리가 곧은 네모일 때만(굵고 큰 제목 글자는 빼기)
+  function invertDark(g, W, H, sc, DARK) {
+    const N = W * H, bin = new Uint8Array(N); for (let i = 0; i < N; i++) if (g[i] < DARK) bin[i] = 255;
+    const m = morph(bin.slice(), W, H, Math.max(5, Math.round(11 * sc)), false);     // 획·선보다 두꺼운 어두운 곳
+    if (!m.includes(255)) return;
+    morph(m, W, H, Math.max(9, Math.round(29 * sc)), true);           // 글씨 자리 메우기
+    const seen = new Uint8Array(N), st = new Int32Array(N), tol = 4 * sc; let src = null;
+    for (let p0 = 0; p0 < N; p0++) {
+      if (!m[p0] || seen[p0]) continue;
+      let n = 0, x0 = W, x1 = 0, dark = 0; st[n++] = p0; seen[p0] = 1;     // st: 이 덩어리의 점들(차례로 넓혀 감)
+      for (let i = 0; i < n; i++) { const p = st[i], x = p % W; if (bin[p]) dark++; if (x < x0) x0 = x; if (x > x1) x1 = x;
+        if (x > 0 && m[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; st[n++] = p - 1; } if (x < W - 1 && m[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; st[n++] = p + 1; }
+        if (p >= W && m[p - W] && !seen[p - W]) { seen[p - W] = 1; st[n++] = p - W; } if (p < N - W && m[p + W] && !seen[p + W]) { seen[p + W] = 1; st[n++] = p + W; } }
+      const w = x1 - x0 + 1; if (w < 50 * sc || n / w < 26 * sc || dark < n * 0.5) continue;
+      const hist = new Uint32Array(256); for (let i = 0; i < n; i++) hist[g[st[i]]]++;
+      let base = 0; for (let s = 0; base < 255 && (s += hist[base]) < n / 2;) base++;
+      let lit = 0; for (let v = base + 70; v < 256; v++) lit += hist[v];
+      if (lit < Math.max(60 * sc * sc, n * 0.0015)) continue;                                    // 바탕보다 뚜렷이 밝은 글씨가 없으면(어두운 바탕에 검은 글씨) 뒤집지 않음
+      const top = new Int32Array(w).fill(H), bot = new Int32Array(w).fill(-1);
+      for (let i = 0; i < n; i++) { const p = st[i], x = p % W, y = (p - x) / W; if (y < top[x - x0]) top[x - x0] = y; if (y > bot[x - x0]) bot[x - x0] = y; }
+      const straight = e => { const k = Math.max(1, w >> 2), md = b => Array.from(e.subarray(b, b + k)).sort((x, y) => x - y)[k >> 1];
+        const l = md(0), s = (md(w - k) - l) / Math.max(1, w - k); let ok = 0; for (let x = 0; x < w; x++) if (Math.abs(e[x] - l - s * (x - k / 2)) <= tol) ok++; return ok >= w * 0.9; };
+      if (!straight(top) || !straight(bot)) continue;
+      // 바탕보다 더 어두운 것(검은 표 선)과 둘레 몇 픽셀은 그대로 둬 칸 선으로 남김(뒤집으면 선이 끊겨 이웃 칸과 합쳐짐)
+      const e = Math.max(2, Math.round(3 * sc)), line = base * 0.55 * 9;
+      if (!src) src = g.slice();
+      for (let i = 0; i < n; i++) { const p = st[i], x = p % W, y = (p - x) / W, k = x - x0;
+        if (k < e || x > x1 - e || y < top[k] + e || y > bot[k] - e) continue;
+        const u = p - W, l = p + W, sum = src[u - 1] + src[u] + src[u + 1] + src[p - 1] + src[p] + src[p + 1] + src[l - 1] + src[l] + src[l + 1];   // 3x3 합(잡음에 덜 흔들림)
+        if (sum >= line) g[p] = 255 - g[p]; }
+    }
   }
   function rotated(canvas, deg) {
     const c = mk(); const q = deg % 180 !== 0;

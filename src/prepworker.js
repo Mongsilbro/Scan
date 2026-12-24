@@ -14,7 +14,7 @@ self.onmessage = e => {
     if (m.type === 'init') { IP = makeImgProc(m.cfg, () => new OffscreenCanvas(1, 1)); return; }
     if (m.type === 'p1') {            // 1차: 전처리 → 기울기 바로잡기 → 표 찾기 → (표면) 칸 그림들. 정리한 쪽 그림도 돌려줌
       let c = fromRGBA(m);
-      if (m.prep) IP.enhance(c);
+      if (m.prep) IP.enhance(c, m.dpi);
       const vertical = IP.linesAreVertical(c); let skew = 0;
       if (!vertical) { const r = IP.deskew(c); if (r.a) { c.width = c.height = 0; c = r.c; skew = r.a; } }
       const seg = m.table ? IP.segment(c, m.dpi) : null;
@@ -28,7 +28,7 @@ self.onmessage = e => {
       out = { img, table, skew };
     } else if (m.type === 'open2') {  // 2차: 쪽 받기 → 전처리 → 누운 쪽인지 → 기울기 바로잡기
       let c = fromRGBA(m);
-      if (m.prep) IP.enhance(c);
+      if (m.prep) IP.enhance(c, m.dpi);
       const vertical = IP.linesAreVertical(c); let skew = 0;
       if (!vertical) { const r = IP.deskew(c); if (r.a) { c.width = c.height = 0; c = r.c; skew = r.a; } }
       pages.set(m.pid, { c, dpi: m.dpi });

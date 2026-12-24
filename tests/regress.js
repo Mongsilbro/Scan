@@ -17,6 +17,7 @@ const CASES = [
   ['skew.pdf', [['첨단소재 국제협력', [1]], ['국가로봇 실증지원', [1]], ['지능형 국제협력', [2]]]],                // 4°(1쪽)·-3°(2쪽) 기울어진 표: 기울기를 바로잡지 않으면 앞의 둘은 못 찾음
   ['faint.pdf', [['바이오산업 공정용 소재개발', [1]], ['탄소중립 공정용 소재개발', [1]], ['첨단소재 국제협력', [1]]]],   // 흰 종이에 흐리고 얇은 글씨·잡티(table2 1·2쪽): 대비를 늘리면 셋 다 못 찾음
   ['fax.pdf', [['수소연료 인력양성', [1]], ['스마트공장 인력양성', [1]], ['바이오산업 공정용 소재개발', [1]]]],   // 100dpi 흑백 2값 팩스급(table2 1·2쪽): 키울 때 부드럽게 하지 않으면 셋 다 못 찾음
+  ['shade.pdf', [['소계 일반회계', [1]], ['(98,765)', [1]], ['합계 총사업비', [1]], ['정책기획관', [2]], ['중점과제 확대', [2]], ['"추진현황"', [2]], ['전통시장 활성화', [2]]]],   // 음영 칸(1쪽 회색, 2쪽 어두운 바탕에 흰 글씨)·큰 굵은 제목: 바탕을 희게 되돌리지 않으면 음영 칸은 못 찾음
   ['hard2.pdf', [['"제11장"', [7]], ['"200"', []], ['"1000"', []]]],                               // 2단·영어 섞임: 1차가 영어를 숫자로 잘못 읽은 잡티로 숫자 검색이 엉뚱한 쪽에 걸리지 않아야 함
 ];
 
@@ -438,6 +439,15 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
   console.log('팩스급 2값 스캔');
   await t.goto(html + '?nocache=1&smooth=0'); await analyze('fax.pdf', null);
   check((await pagesFor('스마트공장 인력양성')).length === 0, '부드럽게 키우기를 끄면(?smooth=0) 못 찾음 — 시험 문서가 저해상도 2값 스캔을 시험하는지 확인');
+
+  console.log('음영 칸');
+  await analyze('shade.pdf', '?nocache=1');
+  for (const [n, q, c0, c2] of [[1, '(53,100)', /특별회계/, /재정관리과/], [2, '(77,430)', /과제선정/, /기획관/]]) {
+    await pagesFor(q); const rows = await t.evaluate(([n, q]) => window.__tableRows(0, n, q), [n, q]);
+    check(rows && rows.length === 1 && rows[0].length === 4 && rows[0][1] === q && c0.test(rows[0][0]) && c2.test(rows[0][2]), `${n}쪽 음영 행 "${q}" 칸 나누기 ${JSON.stringify(rows)}`);
+  }
+  await t.goto(html + '?nocache=1&shade=0'); await analyze('shade.pdf', null);
+  check((await pagesFor('소계 일반회계')).length === 0 && (await pagesFor('정책기획관')).length === 0, '음영 되돌리기를 끄면(?shade=0) 못 찾음 — 시험 문서가 음영 칸을 시험하는지 확인');
 
   console.log('사용법');
   await t.goto(html); await t.click('.guide summary'); check(/검색되는 PDF/.test(await t.textContent('.guide')), '화면 안 사용법');
