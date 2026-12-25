@@ -18,6 +18,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
     const lut = new Uint8ClampedArray(256);
     for (let v = 0; v < 256; v++) lut[v] = ok ? (v - lo) * 255 / (hi - lo) : v;
     for (let i = 0; i < d.length; i += 4) { const g = lut[d[i]]; d[i] = d[i + 1] = d[i + 2] = g; }
+    if (CFG.dots) undot(d, canvas.width, canvas.height, (dpi || 200) / 200);
     if (CFG.shade) unshade(d, canvas.width, canvas.height, (dpi || 200) / 200);
     ctx.putImageData(im, 0, 0);
   }
@@ -38,6 +39,56 @@ function makeImgProc(CFG, mk, hooks = {}) {
       }
     }
     return a;
+  }
+  // 망점 음영(흑백 스캔에서 회색 바탕이 점무늬로 바뀐 칸)의 점만 지움. 작은 점이 촘촘히 모인 구역이 없는 쪽은 아무것도 바꾸지 않음
+  // 그대로 두면 글자에 점이 달라붙고, 점끼리 이어져 글줄·칸 찾기가 흐트러짐. 드문 잡티는 여기서 건드리지 않음(segment 가 지움)
+  function undot(d, W, H, sc) {
+    const N = W * H, bin = new Uint8Array(N); for (let i = 0; i < N; i++) if (d[i * 4] < 140) bin[i] = 1;
+    // 1) 작은 덩어리(위아래·좌우로만 이어진 것 — 빗금으로 닿은 점은 따로) 세기. 큰 덩어리는 몇 점만 보고 넘어감
+    const T = Math.max(8, Math.round(16 * sc)), tw = Math.ceil(W / T), th = Math.ceil(H / T), cnt = new Uint16Array(tw * th);
+    const maxD = Math.max(3, Math.round(5 * sc)), cap = maxD * maxD, seen = new Uint8Array(N), st = new Int32Array(N), dots = [], sizes = new Uint32Array(cap + 1);
+    for (let p0 = 0; p0 < N; p0++) {
+      if (!bin[p0] || seen[p0]) continue;
+      let n = 0, x0 = W, x1 = 0, y0 = H, y1 = 0; st[n++] = p0; seen[p0] = 1;
+      for (let i = 0; i < n; i++) { const p = st[i], x = p % W, y = (p - x) / W;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (x > 0 && bin[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; st[n++] = p - 1; } if (x < W - 1 && bin[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; st[n++] = p + 1; }
+        if (y > 0 && bin[p - W] && !seen[p - W]) { seen[p - W] = 1; st[n++] = p - W; } if (y < H - 1 && bin[p + W] && !seen[p + W]) { seen[p + W] = 1; st[n++] = p + W; } }
+      if (n > cap || x1 - x0 >= maxD || y1 - y0 >= maxD) continue;
+      // 둘레보다 뚜렷이 어두운 것만 점으로 봄(회색 바탕의 스캔 잡음은 빼기)
+      let lo = 255, hi = 0; for (let i = 0; i < n; i++) lo = Math.min(lo, d[st[i] * 4]);
+      for (let y = Math.max(0, y0 - 1); y <= Math.min(H - 1, y1 + 1); y++) for (let x = Math.max(0, x0 - 1); x <= Math.min(W - 1, x1 + 1); x++) hi = Math.max(hi, d[(y * W + x) * 4]);
+      if (hi - lo < 80) continue;
+      cnt[(y0 / T | 0) * tw + (x0 / T | 0)]++; dots.push(p0, n);
+    }
+    // 2) 망점 구역: 한 칸(약 2mm)에 점이 여럿인 칸이 3x3 으로 모인 곳. 사이의 글자 자리는 메우고 가장자리로 한 칸 넓힘
+    const zone = new Uint8Array(tw * th); let hot = 0;
+    for (let y = 1; y < th - 1; y++) for (let x = 1; x < tw - 1; x++) { let k = 0; for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) if (cnt[(y + v) * tw + x + u] >= 4) k++;
+      if (k >= 6) { hot++; for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) zone[(y + v) * tw + x + u] = 1; } }
+    if (hot < 4) return;
+    morph(zone, tw, th, 3, true);
+    const wide = zone.slice(); for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) if (zone[y * tw + x]) for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) if (y + v >= 0 && y + v < th && x + u >= 0 && x + u < tw) wide[(y + v) * tw + x + u] = 1;
+    const inZ = p => { const x = p % W; return wide[((p - x) / W / T | 0) * tw + (x / T | 0)]; };
+    const org = bin.slice();
+    // 3) 점 지우기: 구역 안 작은 덩어리 가운데 보통 점 크기의 3배까지(쉼표·마침표는 되도록 남김)
+    let m = 0; for (let i = 0; i < dots.length; i += 2) if (inZ(dots[i])) { sizes[dots[i + 1]]++; m++; }
+    let med = 0; for (let a = 0; med < cap && (a += sizes[med]) < m / 2;) med++;
+    const lim = Math.max(4, med * 3);
+    for (let i = 0; i < dots.length; i += 2) if (dots[i + 1] <= lim && inZ(dots[i])) { let n = 0; st[n++] = dots[i]; bin[dots[i]] = 0;
+      while (n) { const p = st[--n], x = p % W; if (x > 0 && bin[p - 1]) { bin[p - 1] = 0; st[n++] = p - 1; } if (x < W - 1 && bin[p + 1]) { bin[p + 1] = 0; st[n++] = p + 1; }
+        if (p >= W && bin[p - W]) { bin[p - W] = 0; st[n++] = p - W; } if (p < N - W && bin[p + W]) { bin[p + W] = 0; st[n++] = p + W; } } }
+    // 4) 획에 달라붙은 점: 점 간격만 한 창으로 평균 내면 망점은 고른 회색이 되므로, 평균이 그보다 뚜렷이 진한 곳만 글자로 남김.
+    // 1차(170dpi)는 약하게 걸어 가는 획을 살림 — 1·2차가 서로 보완(시험에서 둘 다 세게 걸면 작은 글씨가 깎임)
+    let nd = 0, nt = 0, ink = 0; for (let t = 0; t < tw * th; t++) if (cnt[t] >= 4 && zone[t]) { nd += cnt[t]; nt++; }
+    for (let i = 0; i < dots.length; i += 2) if (inZ(dots[i])) ink += dots[i + 1];
+    const h = Math.max(1, Math.round((T / Math.sqrt(nd / nt) - 1) / 2)), w = 2 * h + 1, cov = Math.min(0.5, ink / (nt * T * T)), cut = ((sc < 1 ? 0.22 : 0.35) + 0.4 * cov) * w * w;
+    const W1 = W + 1, I = new Int32Array(W1 * (H + 1));        // 누적 합
+    for (let y = 0; y < H; y++) { let r = 0; for (let x = 0; x < W; x++) { r += org[y * W + x]; I[(y + 1) * W1 + x + 1] = I[y * W1 + x + 1] + r; } }
+    for (let y = h; y < H - h; y++) { const u = (y - h) * W1, l = (y + h + 1) * W1;
+      for (let x = h; x < W - h; x++) { const p = y * W + x; if (bin[p] && I[l + x + h + 1] - I[l + x - h] - I[u + x + h + 1] + I[u + x - h] < cut && inZ(p)) bin[p] = 0; } }
+    // 남긴 글자와 그 둘레 1픽셀(흐린 가장자리)만 두고 구역 안을 희게
+    for (let y = 0; y < H; y++) { const zo = (y / T | 0) * tw; for (let x = 0; x < W; x++) { if (!wide[zo + (x / T | 0)]) continue; const p = y * W + x;
+      if (bin[p]) continue; if (d[p * 4] >= 140 && ((x > 0 && bin[p - 1]) || (x < W - 1 && bin[p + 1]) || (y > 0 && bin[p - W]) || (y < H - 1 && bin[p + W]))) continue; const o = p * 4; d[o] = d[o + 1] = d[o + 2] = 255; } }
   }
   // 음영 칸(회색·색 바탕)과 반전 칸(어두운 바탕에 흰 글씨)을 흰 바탕·검은 글씨로 되돌림. 음영이 없는 쪽은 아무것도 바꾸지 않음
   // 그대로 두면 2값화할 때 바탕까지 글자로 잡혀 그 칸 글자가 통째로 빠짐

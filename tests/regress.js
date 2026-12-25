@@ -3,7 +3,7 @@
 // 실패가 하나라도 있으면 종료 코드 1.
 // P=1|2|3 으로 한 부분만(셋을 동시에 돌리면 빠름). 없으면 모두.
 const { chromium } = require('playwright');
-const path = require('path');
+const path = require('path'), fs = require('fs');
 const FX = path.join(__dirname, 'fixtures');
 const html = 'file://' + path.resolve(process.argv[2] || 'dist/pdf-page-finder.html');
 
@@ -18,6 +18,7 @@ const CASES = [
   ['faint.pdf', [['바이오산업 공정용 소재개발', [1]], ['탄소중립 공정용 소재개발', [1]], ['첨단소재 국제협력', [1]]]],   // 흰 종이에 흐리고 얇은 글씨·잡티(table2 1·2쪽): 대비를 늘리면 셋 다 못 찾음
   ['fax.pdf', [['수소연료 인력양성', [1]], ['스마트공장 인력양성', [1]], ['바이오산업 공정용 소재개발', [1]]]],   // 100dpi 흑백 2값 팩스급(table2 1·2쪽): 키울 때 부드럽게 하지 않으면 셋 다 못 찾음
   ['shade.pdf', [['소계 일반회계', [1]], ['(98,765)', [1]], ['합계 총사업비', [1]], ['정책기획관', [2]], ['중점과제 확대', [2]], ['"추진현황"', [2]], ['전통시장 활성화', [2]]]],   // 음영 칸(1쪽 회색, 2쪽 어두운 바탕에 흰 글씨)·큰 굵은 제목: 바탕을 희게 되돌리지 않으면 음영 칸은 못 찾음
+  ['dots.pdf', [['중점과제 환류', [2]], ['조직성과과', [2]], ['세외수입 징수', [3]], ['재난안전 훈련', [3]], ['안전총괄과', [3]], ['(45,210)', [1]]]],   // 흑백 2값 스캔에서 망점(점무늬)으로 바뀐 음영 칸
   ['hard2.pdf', [['"제11장"', [7]], ['"200"', []], ['"1000"', []]]],                               // 2단·영어 섞임: 1차가 영어를 숫자로 잘못 읽은 잡티로 숫자 검색이 엉뚱한 쪽에 걸리지 않아야 함
 ];
 
@@ -448,6 +449,15 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
   }
   await t.goto(html + '?nocache=1&shade=0'); await analyze('shade.pdf', null);
   check((await pagesFor('소계 일반회계')).length === 0 && (await pagesFor('정책기획관')).length === 0, '음영 되돌리기를 끄면(?shade=0) 못 찾음 — 시험 문서가 음영 칸을 시험하는지 확인');
+
+  console.log('망점 음영');
+  {
+    const read = async q => { await t.goto(html + q); await analyze('dots.pdf', null); return t.evaluate(() => window.__pages()); };
+    const GT = JSON.parse(fs.readFileSync(path.join(FX, 'dots.gt.json'))), norm = s => (s.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]/gu) || []).join('');
+    const acc = got => { let h = 0, n = 0; GT.forEach((g, i) => { const a = norm(g), o = norm(got[i] || ''); for (let k = 0; k + 3 <= a.length; k++) { n++; if (o.includes(a.substr(k, 3))) h++; } }); return h / n * 100; };
+    const on = acc(await read('?nocache=1')), off = acc(await read('?nocache=1&dots=0'));
+    check(on >= 82 && on >= off + 6, `망점 지우기: 글자 정확도 ${off.toFixed(1)}% → ${on.toFixed(1)}%`);
+  }
 
   console.log('사용법');
   await t.goto(html); await t.click('.guide summary'); check(/검색되는 PDF/.test(await t.textContent('.guide')), '화면 안 사용법');

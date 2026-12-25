@@ -153,6 +153,12 @@ async function run(label, args, query) {
     await t.fill('#q', q); await t.waitForTimeout(400);
     const ch = await t.$$eval('#chips .chip', e => e.map(x => x.textContent)); check(ch.some(c => c.startsWith(want)), `음영 칸 찾기 "${q}" (${ch})`); }
 
+  // 망점 음영(흑백 스캔에서 점무늬로 바뀐 회색 칸): 점을 지우고 읽어 찾음
+  await t.goto(html + '?nocache=1&dt=1' + query); await t.setInputFiles('#file', path.join(FX, 'dots.pdf'));
+  await t.waitForFunction(() => /분석 완료|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
+  await t.fill('#q', '재난안전 훈련'); await t.waitForTimeout(400);
+  { const ch = await t.$$eval('#chips .chip', e => e.map(x => x.textContent)); check(ch.some(c => /^3쪽/.test(c)), `망점 음영 칸 찾기 (${ch})`); }
+
   check(!errs.length, '오류 없음' + (errs.length ? ': ' + errs.slice(0, 3).join(' | ') : ''));
   check(!outside.length, `파일 밖으로 나간 요청 ${outside.length}건` + (outside.length ? ': ' + [...new Set(outside)].slice(0, 5).join(', ') : ''));
   await b.close();

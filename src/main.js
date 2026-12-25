@@ -54,6 +54,7 @@
     smooth: Q.get('smooth') !== '0',      // 낮은 해상도 그림을 키울 때 부드럽게 (팩스급 2값 스캔)
     deskew: Q.has('deskew') ? +Q.get('deskew') : 0.8,   // 쪽 전체가 이 각도(도) 이상 기울었으면 바로 세운 뒤 읽음. 0 = 끔
     shade: Q.get('shade') !== '0',        // 음영 칸·반전 칸(어두운 바탕에 흰 글씨)의 바탕을 희게 되돌린 뒤 읽음
+    dots: Q.get('dots') !== '0',          // 망점(점무늬)으로 바뀐 음영 칸의 점을 지운 뒤 읽음
     chunk: +Q.get('chunk') || 8,          // 2차 판독에서 작업자에게 한 번에 넘기는 글줄 수
     ahead: Q.has('ahead') ? +Q.get('ahead') : 1,   // 2차에서 신경망 작업자 수보다 몇 쪽 더 미리 준비할지
     overlap: Q.get('overlap') !== '0',    // 1차 판독이 끝난 작업자부터 바로 2차 판독 시작
@@ -482,7 +483,7 @@
   const CACHE_VER = 'v8';
   // 판독 방식 번호. 쪽마다 함께 저장해(번호가 없으면 0) 예전 방식으로 읽은 결과면 '다시 분석'을 권함.
   // 판독 결과가 좋아지게 고칠 때마다 1씩 올릴 것 (CACHE_VER 과 달리 저장된 결과는 그대로 쓸 수 있음)
-  const READ_VER = 2;
+  const READ_VER = 3;
   const oldRead = ps => (ps || []).some(p => p && p.src === 'ocr' && p.v < READ_VER);
   const idb = () => new Promise((ok, no) => {
     const r = indexedDB.open('pdf-page-finder', 1);
