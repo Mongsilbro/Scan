@@ -55,6 +55,7 @@
     deskew: Q.has('deskew') ? +Q.get('deskew') : 0.8,   // 쪽 전체가 이 각도(도) 이상 기울었으면 바로 세운 뒤 읽음. 0 = 끔
     shade: Q.get('shade') !== '0',        // 음영 칸·반전 칸(어두운 바탕에 흰 글씨)의 바탕을 희게 되돌린 뒤 읽음
     dots: Q.get('dots') !== '0',          // 망점(점무늬)으로 바뀐 음영 칸의 점을 지운 뒤 읽음
+    title: Q.get('title') !== '0',        // 큰 제목 글자의 긴 획을 표 선으로 지우지 않음
     chunk: +Q.get('chunk') || 8,          // 2차 판독에서 작업자에게 한 번에 넘기는 글줄 수
     ahead: Q.has('ahead') ? +Q.get('ahead') : 1,   // 2차에서 신경망 작업자 수보다 몇 쪽 더 미리 준비할지
     overlap: Q.get('overlap') !== '0',    // 1차 판독이 끝난 작업자부터 바로 2차 판독 시작
@@ -483,7 +484,7 @@
   const CACHE_VER = 'v8';
   // 판독 방식 번호. 쪽마다 함께 저장해(번호가 없으면 0) 예전 방식으로 읽은 결과면 '다시 분석'을 권함.
   // 판독 결과가 좋아지게 고칠 때마다 1씩 올릴 것 (CACHE_VER 과 달리 저장된 결과는 그대로 쓸 수 있음)
-  const READ_VER = 3;
+  const READ_VER = 4;
   const oldRead = ps => (ps || []).some(p => p && p.src === 'ocr' && p.v < READ_VER);
   const idb = () => new Promise((ok, no) => {
     const r = indexedDB.open('pdf-page-finder', 1);
@@ -1062,7 +1063,10 @@
         }
         // 같은 자리를 신경망은 영문 글자로 읽었고 숫자는 거의 없음 → 1차의 숫자 투성이 묶음은 잡티
         const nd = cnt(nt, /\d/g), nlat = cnt(nt, /[A-Za-z]/g);
-        if (nlat >= 6 && nd <= dg * 0.25) for (const x of runs) if (x.dg) r.push([s + x.a, s + x.z]);
+        if (nlat >= 6 && nd <= dg * 0.25) for (const x of runs) if (x.dg) {
+          const l = r[r.length - 1];      // 줄 끝 잡티와 다음 줄 첫 잡티는 하나로: 두 줄에 걸쳐 숫자가 이어진 것처럼 걸리지 않게
+          if (l && l[1] <= s + x.a && !T.text.slice(l[1], s + x.a).trim()) l[1] = s + x.z; else r.push([s + x.a, s + x.z]);
+        }
       }
       if (Q.get('debug') && r.length) console.log(`p${p.n} 1차 잡티 글줄 ${r.length}개:`, r.map(([s, e]) => T.text.slice(s, e)).join(' | '));
       if (!r.length) r = null;

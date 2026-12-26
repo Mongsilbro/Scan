@@ -159,6 +159,12 @@ async function run(label, args, query) {
   await t.fill('#q', '재난안전 훈련'); await t.waitForTimeout(400);
   { const ch = await t.$$eval('#chips .chip', e => e.map(x => x.textContent)); check(ch.some(c => /^3쪽/.test(c)), `망점 음영 칸 찾기 (${ch})`); }
 
+  // 큰 제목(28~46pt): 긴 획을 표 선으로 지우지 않고 읽어 찾음
+  await t.goto(html + '?nocache=1&tt=1' + query); await t.setInputFiles('#file', path.join(FX, 'title.pdf'));
+  await t.waitForFunction(() => /분석 완료|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
+  await t.fill('#q', '어린이 통학버스 안전대책'); await t.waitForTimeout(400);
+  { const ch = await t.$$eval('#chips .chip', e => e.map(x => x.textContent)); check(ch.some(c => /^2쪽/.test(c)), `큰 제목 찾기 (${ch})`); }
+
   check(!errs.length, '오류 없음' + (errs.length ? ': ' + errs.slice(0, 3).join(' | ') : ''));
   check(!outside.length, `파일 밖으로 나간 요청 ${outside.length}건` + (outside.length ? ': ' + [...new Set(outside)].slice(0, 5).join(', ') : ''));
   await b.close();

@@ -216,6 +216,16 @@ function makeImgProc(CFG, mk, hooks = {}) {
     if (ink > N * 0.5 || ink < 50) return null;       // 어두운 바탕이거나 빈 쪽
     const erase = p => { bin[p] = 0; const i = p * 4; d[i] = d[i + 1] = d[i + 2] = 255; };
 
+    // 2)에서 쓸 표 선 후보. 큰 제목 글자는 세로·가로획이 길어 표 선으로 잘못 지워지므로 뺌: 이어진 덩어리가 1인치 남짓 안에 들고 선처럼 가늘지 않으면 글자
+    // (끊긴 표 선 조각은 상자를 5~22%만 채우고 글자는 32% 이상 채움)
+    const minRun = Math.round(80 * sc), bigG = 230 * sc, thinG = 9 * sc; let noGlyph = null;
+    const keepGlyph = (p0, x0, x1, y0, y1) => {
+      const lb = noGlyph || (noGlyph = bin.slice());
+      let sp = 0; stack[sp++] = p0; lb[p0] = 0;
+      while (sp) { const p = stack[--sp], x = p % W, y = (p - x) / W;
+        for (let yy = Math.max(y0, y - 1); yy <= Math.min(y1, y + 1); yy++) for (let xx = Math.max(x0, x - 1); xx <= Math.min(x1, x + 1); xx++) { const q = yy * W + xx; if (lb[q]) { lb[q] = 0; stack[sp++] = q; } } }
+    };
+
     // 1) 잡티 제거: 가로·세로 모두 아주 작은 점 덩어리
     const maxDim = Math.max(2, Math.round(3 * sc)), cap = maxDim * maxDim + 1;
     const seen = new Uint8Array(N), stack = new Int32Array(N), keep = new Int32Array(cap), hs = [];
@@ -231,20 +241,22 @@ function makeImgProc(CFG, mk, hooks = {}) {
             const q = yy * W + xx; if (bin[q] && !seen[q]) { seen[q] = 1; stack[sp++] = q; } } }
       }
       if (x1 - x0 < maxDim && y1 - y0 < maxDim && cnt < cap) for (let k = 0; k < cnt; k++) erase(keep[k]);
-      else { const bh = y1 - y0 + 1; if (bh >= 6 * sc && bh <= 120 * sc && x1 - x0 <= 160 * sc) hs.push(bh); }
+      else { const cw = x1 - x0 + 1, ch = y1 - y0 + 1, mx = Math.max(cw, ch);
+        if (CFG.title !== false && mx >= minRun - 2 && mx <= bigG && Math.min(cw, ch) > thinG && cnt >= 0.27 * cw * ch && cnt >= 8 * sc * mx) keepGlyph(p0, x0, x1, y0, y1);
+        if (ch >= 6 * sc && ch <= 120 * sc && x1 - x0 <= 160 * sc) hs.push(ch); }
     }
 
     // 2) 표 선: 길게 이어진 가로·세로 줄 (기울어진 선도 잡도록 이웃 1픽셀까지 함께 봄)
-    const line = new Uint8Array(N), minRun = Math.round(80 * sc); let linePx = 0;
+    const lb = noGlyph || bin, line = new Uint8Array(N); let linePx = 0;
     for (let y = 1; y < H - 1; y++) { const o = y * W; let run = 0;
       for (let x = 0; x <= W; x++) {
-        if (x < W && (bin[o + x] | bin[o + x - W] | bin[o + x + W])) { run++; continue; }
+        if (x < W && (lb[o + x] | lb[o + x - W] | lb[o + x + W])) { run++; continue; }
         if (run >= minRun) { linePx += run; for (let k = x - run; k < x; k++) { line[o + k] |= 1; line[o + k - W] |= 1; line[o + k + W] |= 1; } }
         run = 0;
       } }
     for (let x = 1; x < W - 1; x++) { let run = 0;
       for (let y = 0; y <= H; y++) { const p = y * W + x;
-        if (y < H && (bin[p] | bin[p - 1] | bin[p + 1])) { run++; continue; }
+        if (y < H && (lb[p] | lb[p - 1] | lb[p + 1])) { run++; continue; }
         if (run >= minRun) { linePx += run; for (let k = y - run; k < y; k++) { const q = k * W + x; line[q] |= 2; line[q - 1] |= 2; line[q + 1] |= 2; } }
         run = 0;
       } }
@@ -255,7 +267,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
       // 3) 격자(4픽셀 단위)에서 선을 벽으로 삼아 칸을 찾음. 끊어진 선은 이어 붙임
       const hm = new Uint8Array(gw * gh), vm = new Uint8Array(gw * gh);
       for (let p = 0; p < N; p++) { const l = line[p]; if (!l) continue;
-        if (bin[p]) erase(p);
+        if (lb[p]) erase(p);
         const x = p % W, g = ((p - x) / W / G | 0) * gw + (x / G | 0);
         if (l & 1) hm[g] = 1; if (l & 2) vm[g] = 1; }
       const gap = Math.round(12 * sc), ext = 2;
