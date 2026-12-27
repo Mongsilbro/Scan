@@ -6,6 +6,7 @@ function makeImgProc(CFG, mk, hooks = {}) {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const im = ctx.getImageData(0, 0, canvas.width, canvas.height), d = im.data;
     const hist = new Uint32Array(256); const n = d.length / 4;
+    if (CFG.stamp) unstamp(d, canvas.width, canvas.height, (dpi || 200) / 200);
     for (let i = 0; i < d.length; i += 4) { const g = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8; d[i] = g; hist[g]++; }
     let lo = 0, hi = 255, acc = 0;
     for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * 0.005) { lo = v; break; } }
@@ -21,6 +22,52 @@ function makeImgProc(CFG, mk, hooks = {}) {
     if (CFG.dots) undot(d, canvas.width, canvas.height, (dpi || 200) / 200);
     if (CFG.shade) unshade(d, canvas.width, canvas.height, (dpi || 200) / 200);
     ctx.putImageData(im, 0, 0);
+  }
+  // 글자를 덮은 빨강·파랑 도장(직인, 결재 도장, 접수인)의 색만 걷어냄. 도장이 없는 쪽(흑백 스캔 포함)은 아무것도 바꾸지 않음
+  // 흑백으로 바꾸면 도장도 글자처럼 어두워져 이름·칸 글자와 뒤엉킴. 빨간 잉크는 빨강 채널, 파란 잉크는 파랑 채널에서 종이만큼 밝고 검은 글자만 어두움
+  // 도장으로 보는 것: 이어진 색 덩어리가 약 8~53mm 이고 그 안쪽에 검은 글자가 섞인 것. 색 글씨(강조)나 글자를 덮지 않은 도장은 그대로 두고 읽음
+  function unstamp(d, W, H, sc) {
+    const T = 4, tw = Math.ceil(W / T), th = Math.ceil(H / T), MIN = 60 * sc / T, MAX = 420 * sc / T, DIFF = 30, BLACK = 110;
+    for (const c of [0, 2]) {           // 빨강, 파랑
+      const o = 2 - c, cnt = new Uint8Array(tw * th); let any = 0;
+      for (let y = 0, i = 0; y < H; y++) { const r = (y >> 2) * tw; for (let x = 0; x < W; x++, i += 4) { const v = d[i + c] - DIFF; if (v > d[i + 1] && v > d[i + o]) { cnt[r + (x >> 2)]++; any++; } } }
+      if (any < 400 * sc * sc) continue;
+      const seen = new Uint8Array(tw * th), st = [], parts = [], fits = (w, h) => w >= MIN && h >= MIN && w <= MAX && h <= MAX && w <= h * 4 && h <= w * 4;
+      for (let t0 = 0; t0 < tw * th; t0++) {
+        if (cnt[t0] < 3 || seen[t0]) continue;
+        let x0 = tw, x1 = 0, y0 = th, y1 = 0; const own = [t0]; seen[t0] = 1; st.push(t0);
+        while (st.length) { const t = st.pop(), x = t % tw, y = (t - x) / tw; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+          for (let v = Math.max(0, y - 2); v <= Math.min(th - 1, y + 2); v++) for (let u = Math.max(0, x - 2); u <= Math.min(tw - 1, x + 2); u++) { const q = v * tw + u; if (cnt[q] >= 3 && !seen[q]) { seen[q] = 1; st.push(q); own.push(q); } } }
+        parts.push({ x0, y0, x1, y1, own });
+      }
+      // 도장 테두리와 그 안의 글자는 떨어져 있으므로, 도장만 한 덩어리의 상자 안에 절반 넘게 든 것을 하나로 합침(옆의 색 글씨는 빼기)
+      const big = parts.filter(a => fits(a.x1 - a.x0 + 1, a.y1 - a.y0 + 1));
+      for (const a of big) { if (a.gone) continue;
+        for (let more = true; more;) { more = false; for (const b of parts) { if (b === a || b.gone) continue;
+          const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) + 1, oy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) + 1; if (ox <= 0 || oy <= 0 || ox * oy < (b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1) * 0.5) continue;
+          const x0 = Math.min(a.x0, b.x0), y0 = Math.min(a.y0, b.y0), x1 = Math.max(a.x1, b.x1), y1 = Math.max(a.y1, b.y1); if (!fits(x1 - x0 + 1, y1 - y0 + 1)) continue;
+          Object.assign(a, { x0, y0, x1, y1, own: a.own.concat(b.own) }); b.gone = more = true; } } }
+      for (const { x0, y0, x1, y1, own, gone } of big) {
+        if (gone) continue;
+        let fill = 0; for (const t of own) fill += cnt[t]; if (fill > (x1 - x0 + 1) * (y1 - y0 + 1) * T * T * 0.6) continue;      // 색을 가득 칠한 칸(흰 글씨가 있을 수 있음)은 그대로
+        // 안쪽(가장자리 8픽셀 뺀 곳)에서 도장 색과 맞닿은 검은 점
+        let black = 0; const lev = new Uint32Array(256); let ln = 0;
+        for (const t of own) { const x = t % tw, y = (t - x) / tw, inner = x > x0 + 1 && x < x1 - 1 && y > y0 + 1 && y < y1 - 1;
+          for (let v = y * T; v < Math.min(H, y * T + T); v++) for (let u = x * T; u < Math.min(W, x * T + T); u++) { const i = (v * W + u) * 4, a = d[i + c];
+            if (a < BLACK) { if (inner && a - Math.min(d[i + 1], d[i + o]) < 60) black++; } else if (a - DIFF * 2 > d[i + 1] && a - DIFF * 2 > d[i + o]) { lev[a]++; ln++; } } }
+        if (black < 25 * sc * sc || ln < 100 * sc * sc) continue;
+        let ink = 0; for (let s = 0; ink < 255 && (s += lev[ink]) < ln * 0.3;) ink++;      // 도장 잉크의 그 채널 밝기(조금 어두운 쪽)
+        const X0 = Math.max(1, x0 * T - 2), X1 = Math.min(W - 2, x1 * T + T + 1), Y0 = Math.max(1, y0 * T - 2), Y1 = Math.min(H - 2, y1 * T + T + 1), bw = X1 - X0 + 1;
+        const ph = new Uint32Array(256); let pn = 0;       // 둘레 종이 밝기
+        const m = new Uint8Array(bw * (Y1 - Y0 + 1));
+        for (let y = Y0; y <= Y1; y++) for (let x = X0; x <= X1; x++) { const i = (y * W + x) * 4, a = d[i + c]; if (a - 12 > d[i + 1] && a - 12 > d[i + o]) m[(y - Y0) * bw + x - X0] = 1; else if (a > 150) { ph[a]++; pn++; } }
+        let paper = 255; if (pn > 50) { paper = 0; for (let s = 0; paper < 255 && (s += ph[paper]) < pn * 0.5;) paper++; }
+        const gain = Math.max(1, paper / Math.max(BLACK, ink));
+        for (let y = Y0; y <= Y1; y++) for (let x = X0; x <= X1; x++) { const k = (y - Y0) * bw + x - X0;
+          if (!(m[k] || (x > X0 && m[k - 1]) || (x < X1 && m[k + 1]) || (y > Y0 && m[k - bw]) || (y < Y1 && m[k + bw]))) continue;
+          const i = (y * W + x) * 4; d[i] = d[i + 1] = d[i + 2] = Math.min(paper, d[i + c] * gain); }
+      }
+    }
   }
   // 네모 창(한 변 k)의 닫힘(close: 최대→최소, 창보다 가는 어두운 것을 지움) 또는 열림(최소→최대, 창보다 가는 밝은 것을 지움). a 를 그 자리에서 고침
   // 창 너비를 두 배씩 늘려 가며 이웃과 비교. 앞 단계는 오른쪽·아래로, 뒤 단계는 왼쪽·위로 봐서 자리가 밀리지 않음
