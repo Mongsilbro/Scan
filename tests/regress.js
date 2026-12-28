@@ -260,6 +260,31 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
     check(dn.join(' | ') === '폴더/가.pdf | 폴더/하위/나.pdf' && /폴더에서 PDF 2개 넣음 · PDF 아닌 파일 1개 건너뜀/.test(await t.textContent('#dropSub')) && (await t.$$('#chips .chips')).length === 2, `폴더 끌어다 놓기: 하위 폴더까지 분석·검색: ${dn.join(' | ')}`);
   }
 
+  console.log('그림 파일(JPG·PNG·TIFF)');
+  {
+    const I = n => path.join(FX, 'img', n), three = [I('10.jpg'), I('bad.png'), I('2.jpg')];
+    const load = async (fl, q) => { await t.goto(html + q); await t.setInputFiles('#file', fl); await t.waitForFunction(() => { const e = [...document.querySelectorAll('#docs .doc small')]; return e.length && e.every(x => /^(완료|오류)/.test(x.textContent)); }, null, { timeout: 300000 }); };
+    // 1쪽 = 2.jpg, 2쪽 = 10.jpg(옆으로 저장되고 EXIF 방향만 적힌 사진), 못 읽는 그림은 빼고 알림
+    await t.goto(html); await t.click('#clearCache'); await load(three, '?i=1');
+    const row = await t.textContent('#docs .doc'), p1 = await pagesFor('첨단소재 국제협력'), p2 = await pagesFor('지능형 국제협력');
+    check((await t.$$('#docs .doc')).length === 1 && JSON.stringify([p1, p2]) === '[[1],[2]]' && /못 읽은 그림 1개 뺌: bad\.png/.test(row), `함께 넣은 그림은 이름 순서(2 → 10)대로 한 문서: ${p1} / ${p2} · ${row}`);
+    check(/10\.jpg/.test(await t.textContent('.hit-head small')), '검색 결과에 원래 그림 파일 이름');
+    await t.click('#chips .chip'); await t.waitForFunction(() => /노란 상자/.test(document.getElementById('pvNote').textContent)); const land = await t.$eval('#pv', c => c.width / c.height);
+    check(land < 1 && /10\.jpg/.test(await t.textContent('#pvTitle')), `사진 방향(EXIF)대로 바로 세워 미리보기 (가로/세로 ${land.toFixed(2)})`); await t.click('#pvClose');
+    const [dl] = await Promise.all([t.waitForEvent('download'), t.click('#docs .doc button:has-text("검색되는 PDF")')]);
+    const out = path.join(require('os').tmpdir(), 'regress-img-searchable.pdf'); await dl.saveAs(out);
+    await load([out], '?nocache=1');
+    check(/OCR 0쪽, 글자 정보 사용 2쪽/.test(await t.textContent('#status')) && (await pagesFor('지능형 국제협력')).includes(2), '그림에서 검색되는 PDF 만들기');
+    await load(three, '?i=2');
+    check(/저장해 둔 분석 결과/.test(await t.textContent('#status')), '같은 그림을 다시 넣으면 저장된 결과를 바로 불러옴');
+    await t.goto(html + '?i=3'); await t.click('.saved-row button'); await pagesFor('지능형 국제협력');
+    check(/10\.jpg/.test(await t.textContent('.hit-head small')), '원본 없이 불러온 결과에도 그림 파일 이름'); await t.click('#clearCache');
+    // 여러 쪽 TIFF(팩스 G4, 띠로 나뉨)는 그대로 한 문서, 못 읽는 그림만 있으면 오류
+    await load([I('fax.tif'), I('bad.png')], '?nocache=1');
+    const rows = await t.$$eval('#docs .doc', e => e.map(x => x.textContent)), f1 = await pagesFor('첨단소재 국제협력'), f2 = await pagesFor('지능형 국제협력');
+    check(rows.length === 2 && /^fax\.tif완료 · 2쪽/.test(rows[0]) && /^bad\.png오류/.test(rows[1]) && JSON.stringify([f1, f2]) === '[[1],[2]]', `여러 쪽 TIFF: ${f1} / ${f2} · ${rows.join(' | ')}`);
+  }
+
   console.log('여러 파일·여러 낱말');
   await t.goto(html + '?nocache=1');
   await t.setInputFiles('#file', [path.join(FX, 'scan.pdf'), path.join(FX, 'side.pdf')]);

@@ -54,7 +54,7 @@ assets = {
  'a-recdict': gz64(rd('models/dict_small.txt')),
 }
 blocks = '\n'.join(f'<script type="application/octet-stream" id="{k}">{v}</script>' for k, v in assets.items())
-main = open('src/imgproc.js', encoding='utf-8').read() + '\n' + open('src/main.js', encoding='utf-8').read()   # 그림 처리 함수는 화면 쪽과 준비 작업자가 함께 씀
+main = open('src/imgproc.js', encoding='utf-8').read() + '\n' + open('src/imgpdf.js', encoding='utf-8').read() + '\n' + open('src/main.js', encoding='utf-8').read()   # 그림 처리 함수는 화면 쪽과 준비 작업자가 함께 씀
 assert '</script' not in main
 s = head + '<!-- 내장 라이브러리: pdf.js 3.11.174 (Apache-2.0), tesseract.js 7.0.0 / tesseract.js-core (Apache-2.0), tessdata_fast kor (Apache-2.0), onnxruntime-web 1.31.1 (MIT), pdf-lib 1.17.1 (MIT), fflate 0.8.3 (MIT), korean-handwriting-rec · PP-OCRv5 한국어 인식 모델 (Apache-2.0; 출력층을 상용 한글 2,350자·영문·기호로 줄이고 8비트로 경량화) -->\n' + blocks + '\n<script>\n' + main + '</script>\n</body>\n</html>\n'
 open(out, 'w', encoding='utf-8').write(s)

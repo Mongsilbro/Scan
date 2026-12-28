@@ -89,6 +89,13 @@
   // 여러 파일: 차례로 분석하고, 검색은 모든 파일에서. 파일마다 { file, name, pdf, pages, total, state: wait|run|done|stop|err, note }
   const docs = [], queue = []; let curDoc = null;
 
+  // 그림 파일로 만든 문서(d.imgs: 쪽마다 원래 파일 이름)면 그 쪽의 파일 이름. 파일 하나짜리는 문서 이름과 같으므로 빈 글
+  const FILE_EXT = /\.(pdf|jpe?g|jfif|png|tiff?|bmp|webp)$/i, IMG_EXT = /\.(jpe?g|jfif|png|tiff?|bmp|webp)$/i;
+  const imgOf = (d, n) => { const a = d.imgs; if (!a) return '';
+    if (d.__imgs !== a) { d.__imgs = a; d.__many = new Set(a.map(x => x.replace(/ \(\d+\)$/, ''))).size > 1; }
+    return d.__many && a[n - 1] || ''; };
+  const fileOf = (d, n) => { const g = imgOf(d, n); return g ? `${d.name} / ${g}` : d.name; };      // CSV '파일' 칸
+
   // ---------- 글자 정규화 ----------
   // 공백 제거 + 소문자화. map[i] = 정규화된 i번째 글자의 원문 위치
   // jamo=true 이면 한글을 자모 단위로 풀어서(비슷한 글자 찾기용) 반환
@@ -549,6 +556,8 @@
     setStatus('PDF를 여는 중…'); search();
     try {
       const data = await file.arrayBuffer();
+      if (my !== runId) return;
+      if (file.imgs) { me.imgs = file.imgs; me.bad = file.bad; }
       const optsKey = ($('force').checked ? 'F' : '-') + ($('fine').checked ? 'P' : '-');
       const key0 = Q.get('nocache') ? null : await fileKey(data.slice(0), optsKey);
       for (const x of docs.filter(x => x.saved && x !== me && ((key0 && x.key.startsWith(key0)) || (x.name === me.name && x.total)))) docs.splice(docs.indexOf(x), 1);
@@ -587,7 +596,7 @@
         if (!key0 || me.redo || n === '0/0') return null;      // 다시 분석하는 동안은 이전 저장 결과를 끝날 때까지 그대로 둠
         if (n === progN) return Promise.resolve();      // 그 뒤로 새로 읽은 쪽 없음
         const first = !progN; progN = n; lastProg = performance.now(); me.progKey = key0 + PROG;
-        return cachePut({ key: key0 + PROG, at: Date.now(), name: file.name, total, pages: packPages(mine) }, [], first);
+        return cachePut({ key: key0 + PROG, at: Date.now(), name: file.name, total, pages: packPages(mine), imgs: me.imgs }, [], first);
       };
       const progSoon = () => { if (performance.now() - lastProg > CFG.prog * 1000) me.saveProg(); };
       if (nFin || nHalf) { search(); renderDocs(); }
@@ -718,7 +727,7 @@
       $('stop').classList.add('hidden');
       const sec = Math.round((performance.now() - t0) / 1000);
       // 이번 결과에 다 들어간 이전 일부 결과와 중간 저장은 지움
-      if (key && !engineNote) await cachePut({ key, at: Date.now(), name: file.name, total, pages: packPages(pages) }, recs.filter(r => r.pages.every(p => pages[p.n - 1])).map(r => r.key).concat(key0 + PROG).filter(k => k !== key));
+      if (key && !engineNote) await cachePut({ key, at: Date.now(), name: file.name, total, pages: packPages(pages), imgs: me.imgs }, recs.filter(r => r.pages.every(p => pages[p.n - 1])).map(r => r.key).concat(key0 + PROG).filter(k => k !== key));
       if (my !== runId) return;
       setTimeout(prewarm, 1500);        // 다음 파일을 위해 1차 엔진을 미리 준비
       let gpuNote = '';
@@ -768,6 +777,7 @@
       const n = (d.pages || []).filter(Boolean).length;
       const prog = d.p2 ? `정밀 판독 ${d.p2}쪽` : `1차 판독 ${n}/${d.goal || d.total}쪽`;
       st.textContent = (d.state === 'run' && d.total ? prog : label[d.state] + (d.total ? ` · ${d.total}쪽` : '')) + (d.note && d.state !== 'err' ? ` · ${d.note}` : '');
+      if (d.bad && d.bad.length && d.state !== 'err') { st.textContent += ` · 못 읽은 그림 ${d.bad.length}개 뺌: ${d.bad.slice(0, 3).join(', ')}${d.bad.length > 3 ? ' …' : ''}`; st.title = d.bad.join('\n'); }
       if (d.state === 'err') st.className = 'err';
       row.append(nm, st);
       if (d.pdf) { const pg = document.createElement('button'); pg.textContent = '쪽 저장'; pg.title = '고른 쪽만 새 PDF로 저장'; pg.onclick = () => openSave(d); row.append(pg); }
@@ -829,7 +839,7 @@
     for (const r of recs) {
       if (docs.some(d => d.key === r.key || (d.file && d.progKey === r.key))) continue;
       const pages = revive(r.pages), part = r.pages.length < r.total ? `${compress(r.pages.map(p => p.n))}쪽만 · ` : '', mid = r.key.endsWith(PROG) ? '분석하다 멈춤 · ' : '';
-      docs.push({ file: null, pdf: null, name: r.name, key: r.key, saved: true, total: r.total, pages, state: 'saved', note: mid + part + new Date(r.at).toLocaleDateString() + ' 분석 · 원본 없음' });
+      docs.push({ file: null, pdf: null, name: r.name, key: r.key, saved: true, total: r.total, pages, imgs: r.imgs, state: 'saved', note: mid + part + new Date(r.at).toLocaleDateString() + ' 분석 · 원본 없음' });
     }
     renderDocs(); search();
   }
@@ -839,20 +849,20 @@
     if (d.saved) { docs.splice(docs.indexOf(d), 1); renderDocs(); search(); return; }
     docs.splice(docs.indexOf(d), 1);
     if (d.pdf && d.pdf !== pdf) d.pdf.destroy().catch(() => {});
-    if (!docs.length) { $('dropTitle').textContent = '여기를 눌러 PDF를 선택하거나, 파일을 끌어다 놓으세요'; $('dropSub').textContent = '스캔본 · 일반 PDF 모두 가능 · 여러 파일·폴더째 가능'; pickNote = ''; curFile = null; setStatus(''); bar.classList.add('hidden'); }
+    if (!docs.length) { $('dropTitle').textContent = '여기를 눌러 PDF나 그림 파일을 선택하거나, 끌어다 놓으세요'; $('dropSub').textContent = '스캔본 · 일반 PDF · 그림(JPG·PNG·TIFF) 가능 · 여러 파일·폴더째 가능'; pickNote = ''; curFile = null; setStatus(''); bar.classList.add('hidden'); }
     renderDocs(); search(); runNext();
   }
   // 인식된 글자를 쪽 표시와 함께 텍스트 파일로 (신경망 결과가 있으면 그것, 없으면 1차 결과)
-  const textOf = d => d.pages.filter(Boolean).map(p => `===== ${p.n}쪽 =====\n${p.layers[0].text.trim()}`).join('\n\n');
+  const textOf = d => d.pages.filter(Boolean).map(p => `===== ${p.n}쪽${imgOf(d, p.n) ? ` · ${imgOf(d, p.n)}` : ''} =====\n${p.layers[0].text.trim()}`).join('\n\n');
   async function saveAllText() {
     await pdfLibs();
     const files = {}, enc = new TextEncoder();
-    for (const d of docs.filter(x => (x.pages || []).some(Boolean))) files[d.name.replace(/\.pdf$/i, '') + ' - 인식된 글자.txt'] = enc.encode('\ufeff' + textOf(d));
+    for (const d of docs.filter(x => (x.pages || []).some(Boolean))) files[d.name.replace(FILE_EXT, '') + ' - 인식된 글자.txt'] = enc.encode('\ufeff' + textOf(d));
     download(new Blob([fflate.zipSync(files, { level: 6 })], { type: 'application/zip' }), `인식된 글자 ${Object.keys(files).length}개 파일.zip`);
   }
   function saveText(d) {
     const body = textOf(d);
-    download(new Blob(['\ufeff' + body], { type: 'text/plain;charset=utf-8' }), d.name.replace(/\.pdf$/i, '') + ' - 인식된 글자.txt');
+    download(new Blob(['\ufeff' + body], { type: 'text/plain;charset=utf-8' }), d.name.replace(FILE_EXT, '') + ' - 인식된 글자.txt');
   }
   function download(blob, name) {
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name.replace(/[\\/:*?"<>|]/g, '_');
@@ -974,7 +984,7 @@
     await pdfLibs();
     const src = await PDFLib.PDFDocument.load(await d.file.arrayBuffer(), { ignoreEncryption: true }), out = await PDFLib.PDFDocument.create();
     await addPages(out, src, d, Array.from({ length: d.total }, (_, i) => i + 1), await ocrFont(out));
-    download(new Blob([await out.save()], { type: 'application/pdf' }), `${d.name.replace(/\.pdf$/i, '')} (검색 가능).pdf`);
+    download(new Blob([await out.save()], { type: 'application/pdf' }), `${d.name.replace(FILE_EXT, '')} (검색 가능).pdf`);
   }
   async function savePages() {
     const dlg = $('saveDlg'), d = dlg.__ds[+$('svFile').value], { groups } = parseRanges($('svPages').value, d.total), split = $('svSplit').checked;
@@ -984,7 +994,7 @@
       const src = await PDFLib.PDFDocument.load(await d.file.arrayBuffer(), { ignoreEncryption: true });
       const withText = $('svText').checked;
       const make = async ns => { const out = await PDFLib.PDFDocument.create(); await addPages(out, src, d, ns, withText ? await ocrFont(out) : null); return out.save(); };
-      const base = d.name.replace(/\.pdf$/i, '');
+      const base = d.name.replace(FILE_EXT, '');
       if (split && groups.length > 1) {
         const files = {};
         for (const g of groups) files[`${base} ${compress(g)}쪽.pdf`] = await make(g);
@@ -1229,7 +1239,7 @@
         for (const f of found) {
           hitsTo.appendChild(hitBlock(d, f, t, multiDoc)); lastHits.push({ t, d, f });
           const [s0, e0] = f.spans[0], a = Math.max(0, s0 - 40), z = Math.min(f.L.text.length, e0 + 40);
-          lastRows.push([t, d.name, f.p.n, labelOf(d, f.p.n), f.fuzzy ? '비슷한 표현' : '정확히', f.spans.length, f.L.text.slice(a, z).replace(/\s+/g, ' ').trim()]);
+          lastRows.push([t, fileOf(d, f.p.n), f.p.n, labelOf(d, f.p.n), f.fuzzy ? '비슷한 표현' : '정확히', f.spans.length, f.L.text.slice(a, z).replace(/\s+/g, ' ').trim()]);
         }
       }
     }
@@ -1254,7 +1264,7 @@
     chip.className = 'chip' + (fuzzy ? ' fz' : ''); chip.textContent = n + '쪽' + (fuzzy ? ' ?' : '');
     const lab = labelOf(d, n);
     chip.setAttribute('aria-label', (docs.length > 1 ? d.name + ' ' : '') + n + '쪽' + (lab ? `(문서 쪽 번호 ${lab})` : '') + (fuzzy ? ', 비슷한 표현' : ''));
-    chip.title = (fuzzy ? '글자가 조금 다른 비슷한 표현' : '정확히 일치') + (lab ? ` · 문서에 적힌 쪽 번호 ${lab}` : '') + (docs.length > 1 ? ' · ' + d.name : '');
+    chip.title = (fuzzy ? '글자가 조금 다른 비슷한 표현' : '정확히 일치') + (lab ? ` · 문서에 적힌 쪽 번호 ${lab}` : '') + (docs.length > 1 ? ' · ' + d.name : '') + (imgOf(d, n) ? ' · ' + imgOf(d, n) : '');
     const idx = nav.length; nav.push({ d, n, t });
     chip.onclick = () => preview(d, n, t, idx);
     return chip;
@@ -1262,11 +1272,11 @@
   function hitBlock(d, { p, L, spans, fuzzy }, t, multiDoc) {
     const div = document.createElement('div'); div.className = 'hit';
     const head = document.createElement('div'); head.className = 'hit-head';
-    const b = document.createElement('button'); b.textContent = (multiDoc ? d.name.replace(/\.pdf$/i, '') + ' · ' : '') + p.n + '쪽 보기';
+    const b = document.createElement('button'); b.textContent = (multiDoc ? d.name.replace(FILE_EXT, '') + ' · ' : '') + p.n + '쪽 보기';
     const idx = nav.findIndex(x => x.d === d && x.n === p.n && x.t === t); b.onclick = () => preview(d, p.n, t, idx);
     const sm = document.createElement('small');
     const lab = labelOf(d, p.n);
-    sm.textContent = (fuzzy ? `비슷한 표현 ${spans.length}건 (인식 오류일 수 있음)` : `${spans.length}건`) + (lab ? ` · 문서 쪽 번호 ${lab}` : '') + (p.src === 'ocr' ? ' · OCR 인식' : '');
+    sm.textContent = (fuzzy ? `비슷한 표현 ${spans.length}건 (인식 오류일 수 있음)` : `${spans.length}건`) + (lab ? ` · 문서 쪽 번호 ${lab}` : '') + (imgOf(d, p.n) ? ` · ${imgOf(d, p.n)}` : '') + (p.src === 'ocr' ? ' · OCR 인식' : '');
     head.append(b, sm);
     if (d.pdf) { const rb = document.createElement('button'); rb.className = 'row-copy'; rb.type = 'button'; rb.textContent = '행 복사'; rb.title = '찾은 말이 든 표의 행을 칸마다 나눠 복사 — 엑셀에 붙이면 칸이 나뉩니다'; rb.onclick = e => { e.stopPropagation(); copyRow(rb, d, p, t, L, spans); }; head.append(rb); }
     div.appendChild(head);
@@ -1501,7 +1511,7 @@
     const my = ++pvSeq, pages = d.pages; if (idx !== 'keep') navI = idx === undefined ? -1 : idx; pvCur = { d, n, raw };
     $('pvPgPrev').disabled = n <= 1; $('pvPgNext').disabled = n >= d.total;
     const lab = labelOf(d, n);
-    $('pvTitle').textContent = (docs.length > 1 ? d.name + ' · ' : '') + `${n}쪽 / 전체 ${d.total}쪽` + (lab ? ` (문서 쪽 번호 ${lab})` : '');
+    $('pvTitle').textContent = (docs.length > 1 ? d.name + ' · ' : '') + `${n}쪽 / 전체 ${d.total}쪽` + (lab ? ` (문서 쪽 번호 ${lab})` : '') + (imgOf(d, n) ? ` · ${imgOf(d, n)}` : '');
     $('pvPrev').disabled = navI <= 0; $('pvNext').disabled = navI < 0 || navI >= nav.length - 1;
     $('pvPos').textContent = navI >= 0 ? `결과 ${navI + 1}/${nav.length}` : '';
     const onHit = navI >= 0 && nav[navI] && nav[navI].d === d && nav[navI].n === n;
@@ -1558,22 +1568,45 @@
   const relOf = f => f.__rel || f.webkitRelativePath || '';
   const dirOf = f => relOf(f).split('/').slice(0, -1).join('/');
   const byPath = new Intl.Collator('ko', { numeric: true }).compare;
-  function pick(files, fromDir) {
+  // 그림 파일 묶음을 PDF 한 개처럼 다루는 파일. 실제 PDF 는 처음 읽을 때 만들고(기억해 둠), 그때 쪽마다의 파일 이름(imgs)과 못 읽은 파일(bad)이 채워짐
+  function imageFile(fs, dir) {
+    const base = dir ? dir.split('/').pop() : fs[0].name.replace(FILE_EXT, '');
+    const f = { name: fs.length === 1 ? fs[0].name : dir ? `${base} (그림 ${fs.length}개)` : `${base} 외 그림 ${fs.length - 1}개`, size: fs.reduce((s, x) => s + x.size, 0),
+      lastModified: Math.max(...fs.map(x => x.lastModified || 0)), sig: fs.map(x => x.name + '|' + x.size).join('\n'), __rel: dir ? dir + '/' + fs[0].name : '' };
+    let made = null;
+    const make = async () => { await pdfLibs(); const r = await makeImgPdf({ PDFLib, fflate, pdfjsLib }).build(fs);
+      if (!r.bytes) throw new Error('읽을 수 없는 그림 파일입니다: ' + r.bad.slice(0, 3).join(', ')); f.imgs = r.names; f.bad = r.bad; return new Blob([r.bytes]); };
+    f.arrayBuffer = async () => { made = made || make(); try { return await (await made).arrayBuffer(); } catch (e) { made = null; throw e; } };
+    return f;
+  }
+  // 그림은 같은 폴더(폴더 없이 고른 것은 함께 고른 것)끼리 이름 순서대로 한 문서로. 여러 쪽짜리 TIFF 는 그대로 한 문서
+  async function groupImages(files) {
+    const by = new Map(), out = [];
+    for (const f of files.filter(f => IMG_EXT.test(f.name)).sort((a, b) => byPath(relOf(a) || a.name, relOf(b) || b.name))) {
+      const dir = dirOf(f);
+      if (/\.tiff?$/i.test(f.name) && await tiffPages(f) > 1) out.push(imageFile([f], dir));
+      else by.has(dir) ? by.get(dir).push(f) : by.set(dir, [f]);
+    }
+    for (const [dir, fs] of by) out.push(imageFile(fs, dir));
+    return out;
+  }
+  async function pick(files, fromDir) {
     files = [...(files || [])].filter(Boolean);
     const isPdf = f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
-    let ok = files.filter(isPdf);
-    if (!ok.length) { if (files.length || fromDir) setStatus(fromDir ? '폴더 안에 PDF 파일이 없습니다.' : 'PDF 파일만 사용할 수 있습니다.', 'err'); return; }
+    let ok = files.filter(isPdf); const nPdf = ok.length, nImg = files.filter(f => IMG_EXT.test(f.name)).length;
+    if (nImg) ok = ok.concat(await groupImages(files));
+    if (!ok.length) { if (files.length || fromDir) setStatus(fromDir ? '폴더 안에 PDF 파일이 없습니다(그림 JPG·PNG·TIFF 도 없음).' : 'PDF와 그림 파일(JPG·PNG·TIFF)만 사용할 수 있습니다.', 'err'); return; }
     if (ok.some(relOf)) ok = ok.slice().sort((a, b) => byPath(relOf(a) || a.name, relOf(b) || b.name));
     let added = 0;
     for (const f of ok) {
       const dir = dirOf(f);
-      const old = docs.find(d => d.state === 'stop' && d.file && d.name === f.name && d.file.size === f.size && (d.dir || '') === dir);
+      const old = docs.find(d => d.state === 'stop' && d.file && d.name === f.name && d.file.size === f.size && d.file.sig === f.sig && (d.dir || '') === dir);
       if (old) { resume([old]); continue; }          // 중지한 파일을 다시 넣으면 이어서 분석
-      if (docs.some(d => d.file && d.name === f.name && d.file.size === f.size && (d.dir || '') === dir && d.state !== 'err')) continue;   // 이미 목록에 있는 파일
+      if (docs.some(d => d.file && d.name === f.name && d.file.size === f.size && d.file.sig === f.sig && (d.dir || '') === dir && d.state !== 'err')) continue;   // 이미 목록에 있는 파일
       docs.push({ file: f, name: f.name, dir, pages: [], total: 0, state: 'wait', note: '' }); queue.push(f); added++;
     }
-    const skip = files.length - ok.length;
-    pickNote = fromDir || skip ? `${fromDir ? '폴더에서 ' : ''}PDF ${ok.length}개 넣음${added < ok.length ? `(새 파일 ${added}개)` : ''}` + (skip ? ` · PDF 아닌 파일 ${skip}개 건너뜀` : '') : '';
+    const skip = files.length - nPdf - nImg, put = [nPdf || !nImg ? `PDF ${nPdf}개` : '', nImg ? `그림 ${nImg}개` : ''].filter(Boolean).join('·');
+    pickNote = fromDir || skip || nImg > 1 ? `${fromDir ? '폴더에서 ' : ''}${put} 넣음${added < ok.length ? `(새 ${nImg ? '문서' : '파일'} ${added}개)` : ''}` + (skip ? ` · ${nImg ? 'PDF·그림' : 'PDF'} 아닌 파일 ${skip}개 건너뜀` : '') : '';
     renderDocs(); runNext();
   }
   // 끌어다 놓은 것 중 폴더는 안쪽(하위 폴더 포함) 파일을 모두 꺼냄
@@ -1718,7 +1751,7 @@
         const { t, d, f } = hits[i];
         if (!d) { out.push([t, '', '', '', '없음']); continue; }
         btn.textContent = `행 읽는 중 ${i + 1}/${hits.length}…`;
-        const pre = [t, d.name, f.p.n, labelOf(d, f.p.n), f.fuzzy ? '비슷한 표현' : '정확히'];
+        const pre = [t, fileOf(d, f.p.n), f.p.n, labelOf(d, f.p.n), f.fuzzy ? '비슷한 표현' : '정확히'];
         let rows = null;
         try { rows = d.pdf ? await tableRows(d, f.p, t) : null; } catch (e) { console.warn('표 행 찾기 실패', e); }
         if (!rows) rows = [...new Set(f.spans.map(([s, e]) => lineAt(f.L, s, e)))].map(x => [x]);

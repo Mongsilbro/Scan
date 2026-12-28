@@ -127,6 +127,12 @@ async function run(label, args, query) {
     await t.fill('#q', '보증금'); await t.waitForTimeout(400);
     check(/sub\/side\.pdf/.test(await t.textContent('#docs')) && (await t.$$('#chips .chip')).length > 0, '폴더 선택(하위 폴더)으로 분석·검색'); fs.rmSync(D, { recursive: true, force: true }); }
 
+  // 그림 파일: 여러 쪽 TIFF 와 JPG
+  await t.goto(html + '?nocache=1&im=1' + query); await t.setInputFiles('#file', [path.join(FX, 'img', 'fax.tif'), path.join(FX, 'img', '2.jpg')]);
+  await t.waitForFunction(() => { const e = [...document.querySelectorAll('#docs .doc small')]; return e.length === 2 && e.every(x => /^(완료|오류)/.test(x.textContent)); }, null, { timeout: 600000 });
+  await t.fill('#q', '첨단소재 국제협력'); await t.waitForTimeout(400);
+  { const ch = await t.$$eval('#chips .chip', e => e.map(x => x.textContent)); check(ch.length === 2 && ch.every(c => /^1쪽/.test(c)), `그림 파일(TIFF·JPG) 분석·찾기 (${ch})`); }
+
   // 기울어진 쪽: 바로 세워 읽고 찾은 곳 상자 표시
   await t.goto(html + '?nocache=1&sk=1' + query); await t.setInputFiles('#file', path.join(FX, 'skew.pdf'));
   await t.waitForFunction(() => /분석 완료|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
