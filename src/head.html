@@ -35,7 +35,7 @@
   #drop strong { display: block; }
   #drop span { color: var(--muted); font-size: .9rem; }
   .row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-top: 12px; font-size: .9rem; }
-  select, input[type=text], button {
+  select, input[type=text], input[type=password], button {
     font: inherit; color: var(--ink); background: var(--card);
     border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px;
   }
@@ -85,6 +85,9 @@
   .doc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   .doc small { color: var(--muted); white-space: nowrap; }
   .doc small.err { color: var(--err); white-space: normal; }
+  .doc.locked { flex-wrap: wrap; }
+  .doc-lock { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .doc-lock input { padding: 2px 8px; font-size: .85rem; width: 12em; }
   .doc button { padding: 2px 10px; font-size: .85rem; }
   .sumrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .sumrow button { padding: 3px 12px; font-size: .85rem; white-space: nowrap; }
@@ -121,7 +124,7 @@
   <details class="guide">
     <summary>사용법 보기</summary>
     <ol>
-      <li><b>파일 넣기</b> — PDF를 끌어다 놓거나 눌러서 고릅니다. 여러 개를 한꺼번에 넣으면 차례로 분석합니다. 그림 파일(JPG·PNG·TIFF)도 되고, 함께 넣은 그림은 이름 순서대로 한 문서로 묶습니다. 한 번 분석한 파일은 이 브라우저에 결과가 저장되어 다음에는 바로 열립니다. 수백 쪽 문서는 "분석할 쪽"에 <code>30-60, 75</code>처럼 적으면 그 쪽만 분석합니다(나중에 넓히면 새 쪽만 더 분석).</li>
+      <li><b>파일 넣기</b> — PDF를 끌어다 놓거나 눌러서 고릅니다. 여러 개를 한꺼번에 넣으면 차례로 분석합니다. 그림 파일(JPG·PNG·TIFF)도 되고, 함께 넣은 그림은 이름 순서대로 한 문서로 묶습니다. 한 번 분석한 파일은 이 브라우저에 결과가 저장되어 다음에는 바로 열립니다. 수백 쪽 문서는 "분석할 쪽"에 <code>30-60, 75</code>처럼 적으면 그 쪽만 분석합니다(나중에 넓히면 새 쪽만 더 분석). 암호가 걸린 PDF는 목록에 나오는 칸에 암호를 넣으면 열립니다(암호와 그 문서의 결과는 저장하지 않음).</li>
       <li><b>찾기</b> — 찾을 말을 적습니다. 띄어쓰기·대소문자는 무시합니다.
         <ul>
           <li>여러 낱말: <code>계약 기간, 손해배상</code> (쉼표로 나눔, 모두 들어 있는 쪽도 보여 줌)</li>

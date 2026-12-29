@@ -177,6 +177,13 @@ async function run(label, args, query) {
   await t.fill('#q', '한빛시 안전총괄국장'); await t.waitForTimeout(400);
   { const ch = await t.$$eval('#chips .chip', e => e.map(x => x.textContent)); check(ch.some(c => /^1쪽/.test(c)), `도장에 덮인 글자 찾기 (${ch})`); }
 
+  // 암호가 걸린 PDF: 암호를 넣어 열고 찾기
+  await t.goto(html + '?nocache=1&lk=1' + query); await t.setInputFiles('#file', path.join(FX, 'lock.pdf'));
+  await t.fill('.doc-lock input', '한빛2026!'); await t.press('.doc-lock input', 'Enter');
+  await t.waitForFunction(() => /분석 완료|오류/.test(document.getElementById('status').textContent), null, { timeout: 600000 });
+  await t.fill('#q', '계약기간'); await t.waitForTimeout(400);
+  check((await t.$$('#chips .chip')).length > 0, '암호가 걸린 PDF 열어 찾기');
+
   check(!errs.length, '오류 없음' + (errs.length ? ': ' + errs.slice(0, 3).join(' | ') : ''));
   check(!outside.length, `파일 밖으로 나간 요청 ${outside.length}건` + (outside.length ? ': ' + [...new Set(outside)].slice(0, 5).join(', ') : ''));
   await b.close();

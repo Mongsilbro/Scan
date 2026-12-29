@@ -540,6 +540,59 @@
     return ns.length && ns.length < total ? ns : null;
   }
 
+  // ---------- 암호가 걸린 PDF ----------
+  // 맞은 암호는 이 창이 열려 있는 동안만 기억해(어디에도 저장하지 않음) 다른 잠긴 파일에도 써 봄
+  const pws = [];
+  // PDF 열기. 암호를 물으면 cands 를 차례로 넣어 보고, 다 틀리면 PasswordException. asked: 암호를 물었는지, pw: 맞은 암호
+  async function openPdf(data, cands) {
+    let i = 0, asked = false; const task = pdfjsLib.getDocument({ data, CMapReaderFactory: EmbeddedCMaps, cMapPacked: true });
+    task.onPassword = give => { asked = true; give(i < cands.length ? cands[i++] : new Error('암호 없음')); };
+    try { const doc = await task.promise; return { doc, asked, pw: asked ? cands[i - 1] : null }; }
+    catch (e) { task.destroy().catch(() => {}); throw e; }
+  }
+  const isLocked = e => !!e && e.name === 'PasswordException';
+  // 이 암호로 열리면 그 암호, 안 열리면 null. 복사하다 붙은 앞뒤 빈칸은 떼고도 해 봄
+  async function tryPw(d, pw) {
+    try { const r = await openPdf(await d.file.arrayBuffer(), [...new Set([pw, pw.trim()])]); r.doc.destroy().catch(() => {}); return r.pw || pw; }
+    catch (e) { if (isLocked(e)) return null; throw e; }
+  }
+  const lockMsg = '암호가 걸린 PDF입니다. 위 파일 목록에 암호를 넣고 열기를 누르세요.';
+  function lockDoc(d) { d.state = 'lock'; d.note = ''; d.pdf = null; d.total = 0; d.pages = []; }
+  // 암호 칸은 파일마다 하나를 만들어 두고 목록을 다시 그려도 그대로 씀(적던 글자가 사라지지 않게)
+  function lockForm(d) {
+    if (d.lockEl) return d.lockEl;
+    const f = document.createElement('form'); f.className = 'doc-lock';
+    const i = document.createElement('input'); i.type = 'password'; i.autocomplete = 'off'; i.placeholder = 'PDF 암호'; i.setAttribute('aria-label', d.name + ' 암호');
+    const b = document.createElement('button'); b.type = 'submit'; b.textContent = '열기'; b.setAttribute('aria-label', d.name + ' 암호로 열기');
+    const m = document.createElement('small'); m.className = 'err'; m.setAttribute('role', 'alert');
+    f.append(i, b, m);
+    f.onsubmit = async e => {
+      e.preventDefault(); if (!i.value || b.disabled) return;
+      b.disabled = true; m.textContent = ''; i.removeAttribute('aria-invalid');
+      try {
+        const pw = await tryPw(d, i.value);
+        if (pw === null) { m.textContent = '암호가 맞지 않습니다. 대문자·한/영을 확인하세요'; i.setAttribute('aria-invalid', 'true'); i.focus(); i.select(); return; }
+        i.value = ''; if (!pws.includes(pw)) pws.unshift(pw);
+        const open = [d];
+        for (const x of docs.filter(x => x !== d && x.state === 'lock')) if (await tryPw(x, pw).catch(() => null) !== null) open.push(x);
+        for (const x of open) if (x.state === 'lock' && docs.includes(x)) { x.state = 'wait'; queue.push(x.file); }
+        renderDocs(); runNext();
+      } catch (err) { console.error(err); m.textContent = '열지 못했습니다: ' + (err && err.message || err); }
+      finally { b.disabled = false; }
+    };
+    return d.lockEl = f;
+  }
+  // 차례를 기다리는 파일 중 잠긴 것을 미리 골라냄(앞 파일 분석이 끝나기 전에 암호를 넣을 수 있게). 암호화 표시가 있는 파일만 실제로 열어 봄
+  async function findLocked(ds) {
+    for (const d of ds) try {
+      const f = d.file; if (d.state !== 'wait' || !f.slice) continue;
+      const txt = new TextDecoder('latin1').decode(await new Blob([f.slice(0, 4096), f.slice(Math.max(0, f.size - 65536))]).arrayBuffer());
+      if (d.state !== 'wait' || !txt.includes('/Encrypt')) continue;
+      try { (await openPdf(await f.arrayBuffer(), pws)).doc.destroy().catch(() => {}); }
+      catch (e) { const q = queue.indexOf(f); if (isLocked(e) && d.state === 'wait' && q >= 0) { queue.splice(q, 1); lockDoc(d); renderDocs(); } }
+    } catch (e) { console.warn('잠긴 파일 미리 찾기 실패', e); }
+  }
+
   // ---------- 분석 ----------
   const fmtLeft = sec => sec < 60 ? `약 ${Math.max(5, Math.round(sec / 5) * 5)}초 남음` : `약 ${Math.round(sec / 60)}분 남음`;
   async function analyze(file) {
@@ -559,9 +612,12 @@
       if (my !== runId) return;
       if (file.imgs) { me.imgs = file.imgs; me.bad = file.bad; }
       const optsKey = ($('force').checked ? 'F' : '-') + ($('fine').checked ? 'P' : '-');
-      const key0 = Q.get('nocache') ? null : await fileKey(data.slice(0), optsKey);
+      let key0 = Q.get('nocache') ? null : await fileKey(data.slice(0), optsKey);
       for (const x of docs.filter(x => x.saved && x !== me && ((key0 && x.key.startsWith(key0)) || (x.name === me.name && x.total)))) docs.splice(docs.indexOf(x), 1);
-      const doc = await pdfjsLib.getDocument({ data, CMapReaderFactory: EmbeddedCMaps, cMapPacked: true }).promise;
+      const { doc, asked } = await openPdf(data, pws);
+      if (my !== runId) return;
+      if (asked) key0 = null;       // 암호를 넣어야 열리는 문서의 글자는 이 브라우저에 남기지 않음(중간 저장도)
+      me.prot = asked ? 'pw' : !!((await doc.getMetadata().catch(() => null)) || { info: {} }).info.EncryptFilterName;    // 보호된 PDF: 쪽을 꺼내 저장할 수 없음
       if (my !== runId) return;
       pdf = doc; total = doc.numPages; bar.max = total; me.pdf = doc; me.total = total;
       const R = rangePages(total), rTxt = R ? compress(R) : '', want = R || Array.from({ length: total }, (_, i) => i + 1);
@@ -735,16 +791,20 @@
       else if (pool2 && ocrCount && Q.get('debug')) gpuNote = ` · 그래픽카드 안 씀(${GPU.state === 'loading' ? '준비가 끝나기 전에 분석이 끝남' : GPU.why || pool2.st.gpuWhy || '쓸 일이 없었음'})`;   // 안 쓴 까닭은 아래 줄에 늘 보임
       if (key) { me.key = key; refreshSaved(); }
       const got = pages.filter(Boolean), nOcr = got.filter(p => p.src === 'ocr').length, gTxt = got.length < total ? compress(got.map(p => p.n)) : '';
-      me.state = 'done'; me.note = (gTxt ? `${gTxt}쪽만 · ` : '') + sec + '초';
+      me.state = 'done'; me.note = (gTxt ? `${gTxt}쪽만 · ` : '') + sec + '초' + (asked ? ' · 암호 문서라 결과를 저장하지 않음' : '');
       setStatus(`${docPrefix(me)}분석 완료: ${gTxt ? `${gTxt}쪽 (${got.length}쪽, 전체 ${total}쪽 중)` : `전체 ${total}쪽`} (OCR ${nOcr}쪽, 글자 정보 사용 ${got.length - nOcr}쪽) · ${sec}초${nFin || nHalf ? ` · 앞서 읽어 둔 ${nFin + nHalf}쪽 이어서` : ''}${engineNote}${gpuNote}${Q.get('debug') ? ` · 화면 쪽 작업 ${Math.round((mainBusy - busy0) / 1000)}초` : ''}`, 'ok');
       search(); runNext();
     } catch (e) {
       if (my !== runId) return;
       if (me.saveProg) me.saveProg(); me.saveProg = null;
       runId++; running = false; $('stop').classList.add('hidden');
+      if (isLocked(e)) {
+        const at = document.activeElement; lockDoc(me); setStatus(docPrefix(me) + lockMsg, 'err'); search(); runNext();
+        if (!queue.length && (!at || at === document.body || at === drop || at === fileInput)) lockForm(me).querySelector('input').focus();     // 다른 칸에 글을 쓰는 중이면 그대로 둠
+        return;
+      }
       console.error(e);
-      const msg = e && e.name === 'PasswordException' ? '암호가 걸린 PDF는 열 수 없습니다.'
-        : '분석 중 오류가 발생했습니다: ' + (e && e.message ? e.message : e);
+      const msg = '분석 중 오류가 발생했습니다: ' + (e && e.message ? e.message : e);
       me.state = 'err'; me.note = msg;
       setStatus(docPrefix(me) + msg, 'err'); runNext();
     }
@@ -759,16 +819,20 @@
   const listEl = document.createElement('div'); listEl.id = 'docs'; $('drop').insertAdjacentElement('afterend', listEl);
   const baseTitle = document.title;
   let pickNote = '';     // 폴더·여러 파일 넣을 때 몇 개 넣고 몇 개 건너뛰었는지
+  // 보호(암호화)된 PDF 는 쪽을 그대로 꺼내면 내용이 깨진 빈 쪽이 되고 보호도 풀리므로 PDF 로는 저장하지 않음
+  const protMsg = '암호나 사용 제한이 걸린 PDF라 쪽 저장·검색되는 PDF 저장은 할 수 없습니다. 찾기·미리보기·글자 저장은 됩니다';
+  const canSave = d => !!d.pdf && !d.prot;
   function renderDocs() {
     // 브라우저 탭 제목에 진행 상황 (다른 탭에서 일하다가도 보이게)
     const waiting = queue.length, pct = bar.max ? Math.round(bar.value / bar.max * 100) : 0;
     document.title = running ? `(${pct}%${waiting ? `, 남은 파일 ${waiting}개` : ''}) ${baseTitle}` : docs.some(d => d.state === 'done') ? `✓ 분석 완료 · ${baseTitle}` : baseTitle;
+    const at = document.activeElement, back = at && at.closest && at.closest('.doc-lock') ? at : null;      // 암호를 적는 중이면 다시 그린 뒤 그 칸으로 돌아감
     listEl.innerHTML = '';
     savedBtn();
     if (!docs.length) return;
     $('dropTitle').textContent = docs.length === 1 ? docs[0].name : `파일 ${docs.length}개`;
     $('dropSub').textContent = (pickNote ? pickNote + ' · ' : '') + '파일을 더 넣으려면 다시 누르거나 끌어다 놓으세요 (여러 개·폴더째 가능)';
-    const label = { wait: '대기', run: '분석 중', done: '완료', stop: '중지됨', err: '오류', saved: '저장된 결과' };
+    const label = { wait: '대기', run: '분석 중', done: '완료', stop: '중지됨', err: '오류', lock: '암호 필요', saved: '저장된 결과' };
     for (const d of docs) {
       const row = document.createElement('div'); row.className = 'doc';
       const nm = document.createElement('span'); nm.className = 'doc-name'; nm.textContent = d.name;
@@ -778,10 +842,12 @@
       const prog = d.p2 ? `정밀 판독 ${d.p2}쪽` : `1차 판독 ${n}/${d.goal || d.total}쪽`;
       st.textContent = (d.state === 'run' && d.total ? prog : label[d.state] + (d.total ? ` · ${d.total}쪽` : '')) + (d.note && d.state !== 'err' ? ` · ${d.note}` : '');
       if (d.bad && d.bad.length && d.state !== 'err') { st.textContent += ` · 못 읽은 그림 ${d.bad.length}개 뺌: ${d.bad.slice(0, 3).join(', ')}${d.bad.length > 3 ? ' …' : ''}`; st.title = d.bad.join('\n'); }
-      if (d.state === 'err') st.className = 'err';
+      if (d.state === 'err' || d.state === 'lock') st.className = 'err';
+      if (d.pdf && d.prot) { if (d.prot !== 'pw') st.textContent += ' · 보호된 PDF'; st.title = protMsg; }
       row.append(nm, st);
-      if (d.pdf) { const pg = document.createElement('button'); pg.textContent = '쪽 저장'; pg.title = '고른 쪽만 새 PDF로 저장'; pg.onclick = () => openSave(d); row.append(pg); }
-      if (n && d.state === 'done' && d.pdf) { const sp = document.createElement('button'); sp.textContent = '검색되는 PDF'; sp.title = '인식된 글자를 투명하게 넣어, 어느 PDF 보기 프로그램에서든 Ctrl+F 로 찾고 복사할 수 있는 PDF로 저장';
+      if (d.state === 'lock') { row.classList.add('locked'); row.append(lockForm(d)); }
+      if (canSave(d)) { const pg = document.createElement('button'); pg.textContent = '쪽 저장'; pg.title = '고른 쪽만 새 PDF로 저장'; pg.onclick = () => openSave(d); row.append(pg); }
+      if (n && d.state === 'done' && canSave(d)) { const sp = document.createElement('button'); sp.textContent = '검색되는 PDF'; sp.title = '인식된 글자를 투명하게 넣어, 어느 PDF 보기 프로그램에서든 Ctrl+F 로 찾고 복사할 수 있는 PDF로 저장';
         sp.onclick = async () => { sp.disabled = true; sp.textContent = '만드는 중…'; try { await saveSearchable(d); } catch (e) { console.error(e); alert('저장하지 못했습니다: ' + (e && e.message || e)); } sp.disabled = false; sp.textContent = '검색되는 PDF'; }; row.append(sp); }
       if (n) { const sv = document.createElement('button'); sv.textContent = '글자 저장'; sv.title = '인식된 글자를 텍스트 파일로 저장'; sv.onclick = () => saveText(d); row.append(sv); }
       if (d.state === 'stop' && d.file) { const go = document.createElement('button'); go.className = 'doc-go'; go.textContent = d.total && n ? '이어서 분석' : '분석'; go.title = '읽어 둔 쪽은 그대로 두고 나머지만 분석'; go.onclick = () => resume([d]); row.append(go); }
@@ -790,6 +856,7 @@
       rm.onclick = () => removeDoc(d); row.append(rm);
       listEl.appendChild(row);
     }
+    if (back && back.isConnected) back.focus();
     const stopped = docs.filter(x => x.state === 'stop' && x.file);
     if (stopped.length >= 2) {
       const row = document.createElement('div'); row.className = 'doc-all';
@@ -892,9 +959,9 @@
   }
   const hitPages = d => nav.filter(x => x.d === d).map(x => x.n);
   function openSave(d, pagesText) {
-    const ds = docs.filter(x => x.pdf);
+    const ds = docs.filter(canSave);
     if (!ds.length) return;
-    if (!d || !d.pdf) d = ds.find(x => hitPages(x).length) || ds[0];
+    if (!d || !canSave(d)) d = ds.find(x => hitPages(x).length) || ds[0];
     const sel = $('svFile'); sel.innerHTML = '';
     ds.forEach((x, i) => { const o = document.createElement('option'); o.value = i; o.textContent = `${x.name} (${x.total}쪽)`; if (x === d) o.selected = true; sel.appendChild(o); });
     const fill = x => { $('svPages').value = compress(hitPages(x)); svCheck(); };
@@ -1181,7 +1248,8 @@
     $('fFileWrap').classList.toggle('hidden', ds.length < 2);
     const only = ds.length > 1 && fSel.value !== '' ? ds[+fSel.value] : null, byCount = $('fSort').value === 'count';
     const multiDoc = ds.length > 1, done = ds.reduce((s, d) => s + d.pages.filter(Boolean).length, 0), all = ds.reduce((s, d) => s + d.total, 0);
-    const partial = !running && !queue.length ? (done < all ? ` (분석한 ${done}/${all}쪽 기준)` : '') : done >= all && !queue.length ? ' (정밀 판독 중이라 결과가 더 나올 수 있습니다)' : ` (지금까지 분석한 ${done}쪽 기준)`;
+    const nLock = docs.filter(d => d.state === 'lock').length, lockNote = nLock ? ` · 암호가 필요한 파일 ${nLock}개는 찾지 못함` : '';
+    const partial = lockNote + (!running && !queue.length ? (done < all ? ` (분석한 ${done}/${all}쪽 기준)` : '') : done >= all && !queue.length ? ' (정밀 판독 중이라 결과가 더 나올 수 있습니다)' : ` (지금까지 분석한 ${done}쪽 기준)`);
     // 빼는 말이 (정확히) 있는 쪽
     const excl = new Map(ds.map(d => [d, new Set(negs.flatMap(x => findIn(d, x.t, 0).map(f => f.p.n)))]));
     const view = only ? [only] : ds;
@@ -1255,7 +1323,7 @@
       if (totFz) parts.push(`비슷한 표현 ${totFz}개 페이지`);
       summaryEl.textContent = `${where}"${terms[0]}" — ${parts.join(', ')}${exclNote}${partial}`;
     }
-    lastCopy = copy.join('\n'); $('copyRes').classList.remove('hidden'); $('saveRes').classList.remove('hidden'); $('csvRes').classList.remove('hidden');
+    lastCopy = copy.join('\n'); $('copyRes').classList.remove('hidden'); $('saveRes').classList.toggle('hidden', ds.some(d => d.prot) && !ds.some(canSave)); $('csvRes').classList.remove('hidden');
     $('tblRes').classList.toggle('hidden', !lastTable.length);
     $('rowsRes').classList.toggle('hidden', !lastHits.some(x => x.d && x.d.pdf));
   }
@@ -1520,7 +1588,7 @@
     $('pvTextSum').textContent = '이 페이지에서 인식된 글자 보기' + (tn ? ` (찾은 말 ${tn}곳 표시)` : '');
     $('pvCopy').disabled = !pages[n - 1]; $('pvCopy').textContent = '이 쪽 글자 복사';
     const dlg = $('dlg'); if (!dlg.open) dlg.showModal();
-    $('pvNote').textContent = ''; $('pvSave').disabled = !d.pdf;
+    $('pvNote').textContent = ''; $('pvSave').disabled = !canSave(d); $('pvSave').title = d.prot ? protMsg : '이 쪽만 새 PDF로 저장';
     const det = $('pvText').closest('details');
     if (!d.pdf) {           // 이전에 분석한 결과만 있음: 그림 없이 인식된 글자만
       const pv = $('pv'); pv.width = pv.height = 0; det.open = true;
@@ -1607,7 +1675,7 @@
     }
     const skip = files.length - nPdf - nImg, put = [nPdf || !nImg ? `PDF ${nPdf}개` : '', nImg ? `그림 ${nImg}개` : ''].filter(Boolean).join('·');
     pickNote = fromDir || skip || nImg > 1 ? `${fromDir ? '폴더에서 ' : ''}${put} 넣음${added < ok.length ? `(새 ${nImg ? '문서' : '파일'} ${added}개)` : ''}` + (skip ? ` · ${nImg ? 'PDF·그림' : 'PDF'} 아닌 파일 ${skip}개 건너뜀` : '') : '';
-    renderDocs(); runNext();
+    renderDocs(); runNext(); findLocked(docs.filter(d => d.state === 'wait'));
   }
   // 끌어다 놓은 것 중 폴더는 안쪽(하위 폴더 포함) 파일을 모두 꺼냄
   async function dropped(g) {
@@ -1677,7 +1745,7 @@
   $('force').onchange = $('fine').onchange = () => {    // 설정이 바뀌면 목록의 파일을 모두 다시 분석
     if (!docs.length) return;
     if (running) stopRun();
-    queue.splice(0); for (const d of docs.filter(x => x.file)) { d.state = 'wait'; d.note = ''; d.redo = d.before = null; queue.push(d.file); }
+    queue.splice(0); for (const d of docs.filter(x => x.file && x.state !== 'lock')) { d.state = 'wait'; d.note = ''; d.redo = d.before = null; queue.push(d.file); }
     renderDocs(); runNext();
   };
   $('range').onchange = () => {    // 분석할 쪽을 바꾸면 목록의 파일을 그 범위로 다시 분석(끝까지 분석한 쪽은 다시 읽지 않음)
@@ -1686,7 +1754,7 @@
     if (bad.length) { setStatus(`분석할 쪽을 알아볼 수 없습니다: ${bad.join(', ')} (예: 30-60, 75)`, 'err'); return; }
     // 끝난 파일 중 적은 쪽을 이미 다 읽은 것은 할 일이 없으므로 그대로 둠(목록을 다시 그리면 바로 누른 '다시 분석' 단추의 클릭이 사라짐)
     const enough = d => d.state === 'done' && d.total && (rangePages(d.total) || Array.from({ length: d.total }, (_, i) => i + 1)).every(n => d.pages[n - 1] && d.pages[n - 1].fin);
-    const redo = docs.filter(x => x.file && !enough(x));
+    const redo = docs.filter(x => x.file && x.state !== 'lock' && !enough(x));
     if (!redo.length) return;
     if (running) stopRun();
     queue.splice(0); for (const d of redo) { d.state = 'wait'; d.note = ''; queue.push(d.file); }

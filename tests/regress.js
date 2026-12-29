@@ -494,6 +494,40 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
   await t.goto(html + '?nocache=1&stamp=0'); await analyze('stamp.pdf', null);
   check((await pagesFor('한빛시 안전총괄국장')).length === 0 && (await pagesFor('서가온')).length === 0, '도장 걷어내기를 끄면(?stamp=0) 못 찾음 — 시험 문서가 도장에 덮인 글자를 시험하는지 확인');
 
+  console.log('암호가 걸린 PDF');
+  {
+    // lock.pdf = scan.pdf(AES-256, 한글 섞인 암호), lock2.pdf = side.pdf(AES-128, 1234), lock3.pdf = text.pdf(RC4, 1234), lock_owner.pdf = text.pdf(암호 없이 열리지만 사용 제한)
+    await t.goto(html); await t.evaluate(() => new Promise(ok => { const r = indexedDB.deleteDatabase('pdf-page-finder'); r.onsuccess = r.onerror = r.onblocked = ok; }));
+    const small = () => t.$$eval('#docs .doc > small', e => e.map(x => x.textContent)), locks = n => t.waitForFunction(n => document.querySelectorAll('.doc-lock').length === n, n, { timeout: 60000 });
+    const finished = n => t.waitForFunction(n => [...document.querySelectorAll('#docs .doc > small')].filter(e => /^완료/.test(e.textContent)).length === n, n, { timeout: 300000 });
+    await t.goto(html); await t.setInputFiles('#file', path.join(FX, 'lock.pdf')); await locks(1);
+    await t.waitForFunction(() => document.activeElement.matches('.doc-lock input'), null, { timeout: 5000 }).catch(() => {});
+    check(/암호 필요/.test((await small())[0]) && await t.evaluate(() => document.activeElement.matches('.doc-lock input')), '암호를 물어보고 바로 적을 수 있음');
+    await t.keyboard.type('wrong'); await t.keyboard.press('Enter');
+    await t.waitForFunction(() => /맞지 않습니다/.test(document.querySelector('.doc-lock small').textContent), null, { timeout: 20000 });
+    check((await t.$$('.doc-lock')).length === 1, '틀린 암호 안내, 다시 적을 수 있음');
+    await t.fill('.doc-lock input', ' 한빛2026! '); await t.press('.doc-lock input', 'Enter'); await finished(1);
+    const locked = JSON.stringify([await pagesFor('계약기간'), await pagesFor('손해 배상')]);
+    await (await t.$('#chips .chip')).click(); await t.waitForTimeout(1200);
+    check(/노란 상자/.test(await t.textContent('#pvNote')) && await t.isDisabled('#pvSave'), '암호 문서 미리보기·위치 표시'); await t.click('#pvClose');
+    check(await t.evaluate(() => new Promise(ok => { const r = indexedDB.open('pdf-page-finder', 1); r.onupgradeneeded = () => r.result.createObjectStore('docs', { keyPath: 'key' }); r.onsuccess = () => { const q = r.result.transaction('docs').objectStore('docs').count(); q.onsuccess = () => { r.result.close(); ok(q.result); }; }; })) === 0
+      && !(await t.evaluate(() => JSON.stringify(localStorage))).includes('2026!'), '암호와 암호 문서의 결과는 브라우저에 저장하지 않음');
+    await analyze('scan.pdf', '?nocache=1');
+    check(locked !== '[[],[]]' && locked === JSON.stringify([await pagesFor('계약기간'), await pagesFor('손해 배상')]), `암호 없는 같은 문서와 찾은 쪽 같음 ${locked}`);
+    // 앞 파일을 분석하는 동안 잠긴 파일을 미리 알려 주고, 적던 암호는 목록이 바뀌어도 남고, 한 번 넣은 암호를 다른 잠긴 파일에도 씀
+    await t.goto(html + '?nocache=1&lk=2'); await t.setInputFiles('#file', ['table2.pdf', 'lock2.pdf', 'lock3.pdf', 'lock.pdf'].map(f => path.join(FX, f))); await locks(3);
+    check(/분석 중|1차 판독|정밀/.test((await small())[0]), `앞 파일을 분석하는 동안 잠긴 파일 3개를 미리 알려 줌 (${(await small()).join(' / ')})`);
+    await t.click('.doc-lock input'); await t.keyboard.type('12'); await t.evaluate(() => document.getElementById('go').click()); await t.keyboard.type('34');
+    check(await t.inputValue('.doc-lock input') === '1234', '적는 동안 목록이 다시 그려져도 글자와 커서가 남음');
+    await t.keyboard.press('Enter'); await locks(1); await finished(3);
+    check(/완료/.test((await small())[1]) && /완료/.test((await small())[2]) && /암호 필요/.test((await small())[3]), `같은 암호의 파일은 함께 열림 (${(await small()).join(' / ')})`);
+    await pagesFor('계약기간'); check(/암호가 필요한 파일 1개/.test(await t.textContent('#summary')), '검색 요약에 못 찾아본 잠긴 파일 표시');
+    // 암호 없이 열리지만 사용 제한이 걸린 PDF: 저장하면 빈 쪽이 되던 단추를 없앰
+    await analyze('lock_owner.pdf', '?nocache=1');
+    const btns = await t.$$eval('#docs .doc button', e => e.map(x => x.textContent));
+    check(!btns.includes('쪽 저장') && !btns.includes('검색되는 PDF') && btns.includes('글자 저장') && /보호된 PDF/.test((await small())[0]), `사용 제한 PDF 는 깨진 PDF 로 저장하지 않음 [${btns}]`);
+  }
+
   console.log('사용법');
   await t.goto(html); await t.click('.guide summary'); check(/검색되는 PDF/.test(await t.textContent('.guide')), '화면 안 사용법');
 

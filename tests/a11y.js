@@ -18,6 +18,9 @@ const AXE = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8'); let
   await run('검색 결과'); await run('검색 결과', 'dark');
   await (await t.$('#hits .chip')).click(); await t.waitForTimeout(1200); await run('미리보기');
   await t.click('#pvClose'); await t.click('#saveRes'); await t.waitForTimeout(300); await run('쪽 저장 창');
+  // 암호가 걸린 PDF: 암호 칸과 틀린 암호 안내
+  await t.goto('file://' + path.resolve(process.argv[2] || 'dist/pdf-page-finder.html') + '?nocache=1&lk=1'); await t.setInputFiles('#file', path.join(__dirname, 'fixtures', 'lock.pdf'));
+  await t.fill('.doc-lock input', 'x'); await t.press('.doc-lock input', 'Enter'); await t.waitForFunction(() => /맞지 않/.test(document.querySelector('.doc-lock small').textContent)); await run('암호 칸'); await run('암호 칸', 'dark');
   await b.close();
   console.log(total ? `위반 ${total}종` : '모두 통과'); process.exit(total ? 1 : 0);
 })();
