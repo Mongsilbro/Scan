@@ -1201,6 +1201,52 @@
   const labNote = (d, ns) => { const m = pageLabels(d), ls = ns.map(n => m.get(n)); return ns.some(n => labelOf(d, n)) ? ` (문서 쪽 번호 ${ls.map(l => l || '?').join(', ')})` : ''; };
   window.__labels = () => docs.map(d => [...pageLabels(d)]);   // 점검용
 
+  // ---------- 날짜 찾기: "2026. 3. 5." 로 찾아도 2026.03.05 · 2026년 3월 5일 · '26.3.5. · 2026-03-05 · 20260305 를 모두 찾음 ----------
+  // 글에서 날짜를 모두 뽑아(연·월·일 숫자로) 비교. 문장부호를 무시한 숫자 비교로는 2026. 1. 12. 와 2026. 11. 2. 가 같아 보이는 것도 구분함.
+  // 연도 없는 날짜(3. 5. / 3월 5일)는 그대로 두되, "2026. 3. 5. ~ 3. 9." 처럼 기간의 뒤쪽이면 앞의 연도를 물려받음
+  const DATES = Q.get('dates') !== '0', S = '\\s{0,3}', SEP = '[.,·/-]', WD = '\\s?\\(\\s?[월화수목금토일]\\s?\\)', END = '(?!\\d|\\s?호|:\\d)';
+  const DATE_RE = new RegExp([
+    `(?<!\\d)(?<y8>(?:19|20)\\d\\d)(?<m8>0[1-9]|1[0-2])(?<d8>[0-2]\\d|3[01])${END}`,                                                              // 20260305
+    `(?<!\\d|\\d[.,]|제\\s?)(?<y>(?:19|20)\\d\\d)(?<s1>${S}(?:년|${SEP})?${S})(?<m>\\d{1,2})(?<s2>${S}(?:월|${SEP})?${S})(?<d>\\d{1,2})${END}(?:\\s?일)?`,      // 2026. 3. 5.
+    `(?<!\\d|\\d[.,/-]|제\\s?)(?<yy>\\d\\d)\\s?(?:년|[./-])\\s?(?<my>\\d{1,2})\\s?(?:월|[./-])\\s?(?<dy>\\d{1,2})${END}(?:\\s?일)?`,                    // '26. 3. 5.
+    `(?<!\\d|\\d[.,]|제\\s?)(?:(?<ym>(?:19|20)\\d\\d) ?(?:년|[./-])|(?<=['‘’\`])(?<ymq>\\d\\d) ?[.년]|(?<yyn>\\d\\d) ?년) ?(?<mm>\\d{1,2})${END}(?: ?월)?`,   // 2026. 3. / '26. 3. / 26년 3월
+    `(?<!\\d|\\d[.,/-])(?<mk>\\d{1,2})\\s?월\\s{0,3}(?<dk>\\d{1,2})\\s?일`,                                                                      // 3월 5일
+    `(?<!\\d|\\d[.,/-]\\s?)(?<md>\\d{1,2})(?:\\. ?(?<dd>\\d{1,2})(?=\\.(?!\\d|\\s?\\d{1,2}\\.)|${WD})|/(?<ds>\\d{1,2})(?=${WD}))`,                                    // 3. 5. / 3/5(목)
+  ].join('|'), 'g');
+  function datesOf(text) {
+    const out = [], full = y => +y < 50 ? 2000 + +y : 1900 + +y;
+    for (const x of text.matchAll(DATE_RE)) {
+      const g = x.groups;
+      if (g.y && !/\S/.test(g.s1 + g.s2)) continue;       // "2026 3 5" 처럼 숫자만 늘어선 것
+      const y = +(g.y || g.y8 || g.ym) || (g.yy || g.ymq || g.yyn ? full(g.yy || g.ymq || g.yyn) : 0);
+      const m = +(g.m || g.m8 || g.my || g.mm || g.mk || g.md), d = +(g.d || g.d8 || g.dy || g.dk || g.dd || g.ds || 0), hasD = !g.mm;
+      if (m < 1 || m > 12 || (hasD && (d < 1 || d > 31))) continue;
+      const it = { s: x.index, e: x.index + x[0].length, y, m, d }, last = out[out.length - 1];
+      if (!y && last && last.y && it.s - last.e < 14 && /^[.\s]*(?:\([^)]{1,3}\))?\s*[~∼～〜-]\s*$/.test(text.slice(last.e, it.s))) it.y = last.y;
+      out.push(it);
+    }
+    return out;
+  }
+  const dateMemo = new WeakMap(), layerDates = L => { let r = dateMemo.get(L); if (!r) dateMemo.set(L, r = datesOf(L.text)); return r; };
+  let litTerms = new Set();       // 따옴표로 감싼 말: 날짜로 풀지 않고 적은 글자 그대로만 찾음
+  function dateQuery(raw) {       // 찾을 말 전체가 날짜 하나일 때만. 3.5 · 2026.3 처럼 소수일 수 있는 것은 날짜로 보지 않음
+    if (!DATES || litTerms.has(raw)) return null;
+    const t = raw.trim(), r = datesOf(t); if (r.length !== 1 || /^\d+\.\d+$/.test(t)) return null;
+    return /^['‘’`]?$/.test(t.slice(0, r[0].s)) && new RegExp(`^\\s?\\.?(?:${WD})?$`).test(t.slice(r[0].e)) ? r[0] : null;
+  }
+  const termKey = t => (litTerms.has(t) ? '"' : '') + t;     // 그림·행 기억 열쇠
+  // 한 판독 결과에서 raw 와 정확히 맞는 곳 [[시작, 끝]...]
+  function exactSpans(p, L, raw) {
+    const q = normalize(raw).out, D = dateQuery(raw); let spans = [];
+    if (!q) return spans;
+    if (!D || !/^\d{1,4}$/.test(q)) for (let i = L.out.indexOf(q); i !== -1; i = L.out.indexOf(q, i + q.length)) spans.push([L.map[i], L.map[i + q.length - 1] + 1]);   // "3. 5." 를 숫자 35 로 찾지는 않음
+    if (D) {
+      const all = layerDates(L), same = x => (!D.y || x.y === D.y) && x.m === D.m && (!D.d || x.d === D.d);
+      spans = spans.filter(([s, e]) => !all.some(x => x.s < e && x.e > s && !same(x) && (x.y || !D.y) && (x.d || !D.d))).filter(([s, e]) => !all.some(x => same(x) && x.s < e && x.e > s)).concat(all.filter(same).map(x => [x.s, x.e])).sort((a, b) => a[0] - b[0]);
+    }
+    return dropJunk(p, L, spans);
+  }
+
   function findIn(doc, raw, k) {
     const q = normalize(raw).out, qj = normalize(raw, true).out, found = [];
     if (!q) return found;
@@ -1208,9 +1254,7 @@
     for (const p of doc.pages.filter(Boolean)) {
       let hit = null;
       for (const L of p.layers) {
-        let spans = []; let i = L.out.indexOf(q);
-        while (i !== -1) { spans.push([L.map[i], L.map[i + q.length - 1] + 1]); i = L.out.indexOf(q, i + q.length); }
-        spans = dropJunk(p, L, spans);
+        const spans = exactSpans(p, L, raw);
         if (spans.length) { hit = { p, L, spans, fuzzy: false }; break; }
       }
       if (!hit && k > 0) for (const L of p.layers) {
@@ -1236,7 +1280,7 @@
       return { t, neg, exact };
     }).filter(x => normalize(x.t).out);
     const pos = parsed.filter(x => !x.neg), negs = parsed.filter(x => x.neg), terms = pos.map(x => x.t);
-    curTerms = terms;
+    curTerms = terms; litTerms = new Set(parsed.filter(x => x.exact).map(x => x.t));
     $('resTools').classList.add('hidden');
     hitsEl.innerHTML = ''; chipsEl.innerHTML = ''; nav = []; lastCopy = ''; lastRows = []; lastTable = []; lastHits = []; $('tblRes').classList.add('hidden'); $('rowsRes').classList.add('hidden'); $('copyRes').classList.add('hidden'); $('saveRes').classList.add('hidden'); $('csvRes').classList.add('hidden');
     const ds = docs.filter(d => d.pages && d.pages.some(Boolean));
@@ -1260,7 +1304,8 @@
       return { t: x.t, per };
     });
     $('resTools').classList.remove('hidden');
-    const exclNote = negs.length ? ` · "${negs.map(x => x.t).join('", "')}" 이(가) 있는 쪽 ${[...excl.values()].reduce((s, v) => s + v.size, 0)}개 뺌` : '';
+    const dated = terms.filter(dateQuery).length;
+    const exclNote = (dated ? ` · ${terms.length > 1 ? `날짜 ${dated}개는` : '날짜로 보고'} 표기가 달라도 찾음` : '') + (negs.length ? ` · "${negs.map(x => x.t).join('", "')}" 이(가) 있는 쪽 ${[...excl.values()].reduce((s, v) => s + v.size, 0)}개 뺌` : '');
     const copy = [];
     // 여러 낱말: 모두 들어 있는 쪽
     if (terms.length > 1) {
@@ -1384,7 +1429,7 @@
     return bands.slice(0, 2);
   }
   async function drawStrip(box, d, p, t) {
-    const key = `${d.name}|${d.file ? d.file.size : 0}|${p.n}|${p.layers.length}|${t}`;
+    const key = `${d.name}|${d.file ? d.file.size : 0}|${p.n}|${p.layers.length}|${termKey(t)}`;
     let cut = STRIP.cuts.get(key);
     if (!cut) {
       if (p.layers.some(L => (L.boxes || []).some(b => b[6] === 90 || b[6] === 270))) return;    // 옆으로 누운 쪽은 미리보기로
@@ -1411,7 +1456,7 @@
     const box = document.createElement('div'); box.className = 'strip-wait';
     box.onclick = () => { const b = div.querySelector('.hit-head button'); if (b) b.click(); };
     div.appendChild(box);
-    const key = `${d.name}|${d.file ? d.file.size : 0}|${p.n}|${p.layers.length}|${t}`;
+    const key = `${d.name}|${d.file ? d.file.size : 0}|${p.n}|${p.layers.length}|${termKey(t)}`;
     if (STRIP.cuts.has(key)) { box.classList.remove('strip-wait'); box.replaceChildren(...STRIP.cuts.get(key)); return; }   // 다시 찾을 때 깜빡이지 않게
     if (!STRIP.io) STRIP.io = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { STRIP.io.unobserve(e.target); e.target.__go(); } }, { rootMargin: '400px' });
     box.__go = () => drawStrip(box, d, p, t).catch(e => console.warn('찾은 곳 그림 실패', e)).finally(() => box.classList.remove('strip-wait'));
@@ -1453,7 +1498,7 @@
   // 찾은 곳이 든 한 줄(표가 아닐 때 행 대신)
   const lineAt = (L, s, e) => { const a = L.text.lastIndexOf('\n', s - 1) + 1, z = L.text.indexOf('\n', e); return L.text.slice(a, z < 0 ? undefined : z).replace(/\s+/g, ' ').trim(); };
   async function tableRows(d, p, t) {
-    const key = `${d.name}|${d.file ? d.file.size : 0}|${p.n}|${p.layers.length}|${t}`;
+    const key = `${d.name}|${d.file ? d.file.size : 0}|${p.n}|${p.layers.length}|${termKey(t)}`;
     if (ROWS.has(key)) return ROWS.get(key);
     const L = p.layers.find(L => L.boxes && L.boxes.length), rs = locate(p, t);
     let out = null;
@@ -1487,6 +1532,7 @@
     return out;
   }
   window.__tableRows = async (i, n, t) => tableRows(docs[i], docs[i].pages[n - 1], t);   // 점검용
+  window.__dates = datesOf;   // 점검용
   window.__locate = (i, n, t) => locate(docs[i].pages[n - 1], t);   // 점검용: 찾은 곳 상자(0~1)
   async function copyRow(btn, d, p, t, L, spans) {
     btn.disabled = true; btn.textContent = '표 읽는 중…';
@@ -1517,9 +1563,7 @@
     };
     const withBoxes = p.layers.filter(L => L.boxes && L.boxes.length);
     for (const L of withBoxes) {
-      let spans = []; let i = L.out.indexOf(q);
-      while (i !== -1) { spans.push([L.map[i], L.map[i + q.length - 1] + 1]); i = L.out.indexOf(q, i + q.length); }
-      spans = dropJunk(p, L, spans);
+      const spans = exactSpans(p, L, raw);
       if (spans.length) return rects(L, spans);
     }
     const k = Math.max(1, tolerance(qj.length));
@@ -1540,8 +1584,7 @@
       let spans = [];
       for (const t of terms) {
         const q = normalize(t).out; if (!q) continue;
-        let i = L.out.indexOf(q), got = [];
-        while (i !== -1) { got.push([L.map[i], L.map[i + q.length - 1] + 1]); i = L.out.indexOf(q, i + q.length); }
+        let got = exactSpans(p, L, t);
         if (!got.length && $('fuzzy').checked) {
           const qj = normalize(t, true).out, k = tolerance(qj.length);
           if (k > 0) { if (!L.j) L.j = normalize(L.text, true); got = fuzzyFind(L.j.out, qj, k).map(h => [L.j.map[h.s], L.j.map[h.e - 1] + 1]); }

@@ -68,6 +68,30 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
     }
   }
 
+  console.log('날짜 표기');
+  {
+    // 정확히 찾은 쪽만(비슷한 표현 '?' 은 뺌). date.json 은 날짜마다 기대하는 쪽
+    const exact = async q => { await pagesFor(q); return t.$$eval('#chips .chip', e => e.map(x => x.textContent).filter(x => !x.includes('?')).map(x => parseInt(x, 10))); };
+    const KEY = JSON.parse(fs.readFileSync(path.join(FX, 'date.json')));
+    const score = async () => { let ok = 0, n = 0; for (const [q, w] of KEY) { const g = await exact(q); n += w.length; ok += w.filter(x => g.includes(x)).length; } return [ok, n]; };
+    await analyze('date.pdf', '?nocache=1');
+    const [ok, n] = await score();
+    check(ok >= n - 2, `표기가 다른 날짜 찾기 ${ok}/${n}`);
+    for (const [q, w] of [["2026. 3. 5.", [1, 2, 3]], ['2026년 8월 14일', [1, 2]], ['20260305', [1, 2, 3]], ['3월 5일', [1, 2, 3]], ['"2026년 3월 5일"', []], ['2026.3.6.', []]]) {
+      const g = await exact(q); check(JSON.stringify(g) === JSON.stringify(w), `${q} → [${g}] (기대 [${w}])`);
+    }
+    await exact('2026년 3월 5일'); check(/표기가 달라도 찾음/.test(await t.textContent('#summary')), '요약에 날짜로 찾았다고 표시');
+    await (await t.$('#chips .chip')).click(); await t.waitForTimeout(1200);
+    check(/노란 상자/.test(await t.textContent('#pvNote')) && (await t.$$eval('#pvText mark', e => e.map(x => x.textContent.replace(/\s/g, '')))).every(x => /^2026\.3\.5/.test(x)), '미리보기 상자·형광펜도 다른 표기 자리에');
+    await t.click('#pvClose');
+    // 글에서 날짜 뽑기: 기간의 뒤쪽은 연도를 물려받고, 소수·금액·고시 번호·전화·시각은 날짜가 아님
+    for (const [s, w] of [['2026. 3. 5.(목) ~ 3. 9.(월)', '2026/3/5 2026/3/9'], ['2026. 1. 12.', '2026/1/12'], ['2026.11.2', '2026/11/2'], ['3.5% 1,202,635 제2026-3호 2026-9호 010-1234-5678 2026 3 5 2026. 13. 5.', ''], ['2026. 3. 5. 14:00', '2026/3/5'], ['3/5(목) 1. 2. 3.', '0/3/5'], ["'26. 3. 5. 26년 3월", '2026/3/5 2026/3/0']]) {
+      const g = await t.evaluate(s => window.__dates(s).map(d => [d.y, d.m, d.d].join('/')).join(' '), s); check(g === w, `"${s}" → ${g || '날짜 없음'}`);
+    }
+    await analyze('date.pdf', '?nocache=1&dates=0');
+    const [off] = await score(); check(off <= 20, `날짜 찾기를 끄면(?dates=0) ${off}/${n} — 시험 문서가 표기 차이를 시험하는지 확인`);
+  }
+
   console.log('문서에 적힌 쪽 번호');
   {
     // table2: 쪽 아래 "- 32 -" … "- 36 -" (2~6쪽). 1쪽 "- 31 -"은 판독이 34로 틀려 앞뒤와 안 맞으니 비워야 함
