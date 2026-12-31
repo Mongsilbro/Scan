@@ -127,6 +127,10 @@
       // debug_file: Tesseract 내부 진단 문구(아주 작은 얼룩 줄을 건너뛸 때의 'Image too small to scale' 등)를 콘솔 오류로 내보내지 않음 — 판독 결과와 무관
       await w.setParameters({ tessedit_pageseg_mode: CFG.psm, user_defined_dpi: String(CFG.dpi), debug_file: '/dev/null' });
       w.__psm = CFG.psm;
+      // 중지하고 곧바로 다시 분석하면 멈춘 분석이 이미 끝낸 엔진에 일을 보낼 수 있음. 라이브러리는 이때 오류만 내고 답을 주지 않으므로 여기서 바로 돌려줌
+      const end = w.terminate;
+      for (const f of ['recognize', 'setParameters']) { const run = w[f]; w[f] = (...a) => w.__dead ? Promise.reject(new Error('중지됨')) : run(...a); }
+      w.terminate = () => { w.__dead = true; return new Promise(ok => setTimeout(() => ok(end()), 500)); };     // 방금 맡긴 일(그림을 읽는 중)이 전해진 뒤에 끝냄
       return w;
     })();
   }
@@ -252,7 +256,7 @@
   }
   // 한 쪽을 그려서 읽음. 그린 뒤 전처리·표 찾기는 준비 작업자가 하고(있으면) 화면 쪽은 그리기만 함
   async function ocrPage(w, page, dpi, psm, knownDeg) {
-    if (PREP.on) try { return await ocrPageWith(true, w, page, dpi, psm, knownDeg); } catch (e) { prepFail(e); }
+    if (PREP.on) try { return await ocrPageWith(true, w, page, dpi, psm, knownDeg); } catch (e) { if (w.__dead) throw e; prepFail(e); }
     return ocrPageWith(false, w, page, dpi, psm, knownDeg);
   }
   async function ocrPageWith(remote, w, page, dpi, psm, knownDeg) {
@@ -1234,15 +1238,84 @@
     const t = raw.trim(), r = datesOf(t); if (r.length !== 1 || /^\d+\.\d+$/.test(t)) return null;
     return /^['‘’`]?$/.test(t.slice(0, r[0].s)) && new RegExp(`^\\s?\\.?(?:${WD})?$`).test(t.slice(r[0].e)) ? r[0] : null;
   }
+  // ---------- 금액 찾기: "1억 2천만원" 으로 찾아도 120,000,000원 · 120,000천원 · 120백만원 · 1.2억원 · 금일억이천만원, '단위: 천원' 표의 120,000 을 모두 찾음 ----------
+  // 글에서 금액을 뽑아 원 단위 값으로 비교. 표의 숫자는 바로 앞에 적힌 '단위: ○원' 을 곱하고, 단위가 없으면 백만 이상(쉼표 둘)만 원으로 봄
+  const AMOUNTS = Q.get('amounts') !== '0', BIG = { 만: 1e4, 억: 1e8, 조: 1e12 }, SMALL = { 십: 10, 백: 100, 천: 1000 };
+  const NUM = '(?:\\d{1,3}(?:,\\d{3})+|\\d+(?:\\.\\d+)?)';
+  const AMT_RE = new RegExp(`(?<!\\d|\\d[.,])(?:${NUM} ?[십백천만억조]{1,3} ?)*${NUM} ?[십백천만억조]{0,3}(?: ?원)?`, 'g');
+  const HAN_RE = /(?<![\d가-힣])(?:일?금 ?(?=[일이삼사오육칠팔구십백천])|(?=[일이삼사오육칠팔구]))([일이삼사오육칠팔구십백천만억조][일이삼사오육칠팔구십백천만억조 ]*)원/g;
+  // '단위' 를 '단워' 로 읽어도 '(○○: 백만원)' 꼴이면 단위로 봄
+  const UNIT_RE = /(?:[(\[〔<] ?단 ?위|단 ?위 ?[:：;]|[(\[〔<] ?[가-힣] ?[가-힣] ?[:：;](?= ?[십백천만억]{0,2} ?원))([^)\]〕>\n]{0,20})/g;
+  const CELL_RE = /(?<![\d.,A-Za-z가-힣]|\d ?[-/])(\d{1,3}(?:[.,]\d{3})+|(?<!- ?)\d{3}(?! ?-))(?![.,]?\d| ?%|[가-힣A-Za-z]| [가-힣](?![가-힣]))/g;
+  const PAREN_RE = /(?<![\d.,A-Za-z가-힣]|[(\[{][^)\]}\n]{0,30})1(\d{1,3}(?:[.,]\d{3})+)(?:1(?![\d.,])| ?[)\]}j])/g;      // 표의 (35,456) 을 135,4561 · 135,456] 로 읽은 것: 여는 괄호가 없으면 앞의 1 이 괄호
+  function amountOf(t) {          // "1억 2,000만원" → 120000000. 금액 꼴이 아니면 0
+    const won = /원$/.test(t); let tot = 0, sec = 0, top = Infinity, low = Infinity, m;
+    const re = new RegExp(`(${NUM}) ?([십백천]?)([만억조]?)`, 'g');
+    while ((m = re.exec(t))) {
+      const sm = SMALL[m[2]] || 1; if (sm >= low) return 0;      // 큰 자리부터 차례로 적은 것만
+      sec += +m[1].replace(/,/g, '') * sm; low = sm;
+      if (m[3]) { if (BIG[m[3]] >= top) return 0; top = BIG[m[3]]; tot += sec * top; sec = 0; low = Infinity; }
+    }
+    if (sec && !won) { if (top !== 1e8 || low !== 1000) return 0; sec *= 1e4; }     // "1억 2천" = 1억 2천만
+    return won || top >= 1e8 && top < Infinity ? Math.round(tot + sec) : 0;
+  }
+  function hanAmount(t) {
+    let tot = 0, sec = 0, n = 0;
+    for (const c of t) {
+      const i = '일이삼사오육칠팔구'.indexOf(c);
+      if (i >= 0) { if (n) return 0; n = i + 1; } else if (SMALL[c]) { sec += (n || 1) * SMALL[c]; n = 0; } else if (BIG[c]) { tot += (sec + n || 1) * BIG[c]; sec = n = 0; }
+    }
+    return tot + sec + n;
+  }
+  function moneyOf(text) {        // 단위까지 적힌 금액 [{ s, e, v }]
+    const out = [];
+    for (const x of text.matchAll(AMT_RE)) {
+      const v = amountOf(x[0].trim()); if (!v || (!/원$/.test(x[0]) && /^ ?(?:여 ?)?(?:명|건|개|대|톤|회|주|부|장|㎡|k|t)/i.test(text.slice(x.index + x[0].length)))) continue;
+      out.push({ s: x.index, e: x.index + x[0].trimEnd().length, v });
+    }
+    for (const x of text.matchAll(HAN_RE)) { const v = x[1].length > 1 ? hanAmount(x[1]) : 0; if (v) out.push({ s: x.index, e: x.index + x[0].length, v }); }
+    return out.sort((a, b) => a.s - b.s);
+  }
+  function unitsOf(text) {        // '단위: 천원' 이 적힌 자리와 곱할 값(원이 아닌 단위는 0)
+    return [...text.matchAll(UNIT_RE)].map(x => { const m = x[1].match(/([십백천]?)([만억]?) ?원/); return { s: x.index, u: m ? (SMALL[m[1]] || 1) * (BIG[m[2]] || 1) : 0 }; });
+  }
+  function cellMoney(text, units) {      // 단위 없이 숫자만 적힌 금액
+    const out = [], par = [...text.matchAll(PAREN_RE)];
+    for (const x of par.concat([...text.matchAll(CELL_RE)].filter(c => !par.some(y => y.index <= c.index && y.index + y[0].length > c.index)))) {
+      const near = units.filter(y => y.s < x.index).pop() || units[0], n = +x[1].replace(/[.,]/g, '');
+      if (near ? near.u : n >= 1e6) out.push({ s: x.index, e: x.index + x[0].length, v: n * (near ? near.u : 1) });
+    }
+    return out;
+  }
+  const moneyMemo = new WeakMap();
+  function layerMoney(p, L) {
+    let r = moneyMemo.get(L);
+    if (!r) {
+      const own = unitsOf(L.text), alt = own.length ? own : p.layers.map(x => unitsOf(x.text)).find(u => u.length) || [];     // 이 판독이 '단위' 를 놓쳤으면 다른 판독 것(첫 단위)
+      const full = moneyOf(L.text), cells = cellMoney(L.text, own.length ? own : alt.slice(0, 1)).filter(c => !full.some(f => f.s < c.e && f.e > c.s));
+      r = { full, cells }; if (own.length || p.layers.length > 1) moneyMemo.set(L, r);
+    }
+    return r;
+  }
+  function moneyQuery(raw) {      // 찾을 말 전체가 단위까지 적힌 금액 하나일 때만(120,000 처럼 숫자만이면 적은 그대로 찾음)
+    if (!AMOUNTS || litTerms.has(raw)) return 0;
+    const t = raw.trim().replace(/ ?정$/, '').replace(/\s+/g, ' '), r = moneyOf(t);
+    return r.length === 1 && r[0].e === t.length && /^(?:일?금 ?)?$/.test(t.slice(0, r[0].s)) ? r[0].v : 0;
+  }
+
   const termKey = t => (litTerms.has(t) ? '"' : '') + t;     // 그림·행 기억 열쇠
   // 한 판독 결과에서 raw 와 정확히 맞는 곳 [[시작, 끝]...]
   function exactSpans(p, L, raw) {
-    const q = normalize(raw).out, D = dateQuery(raw); let spans = [];
+    const q = normalize(raw).out, D = dateQuery(raw), M = D ? 0 : moneyQuery(raw); let spans = [];
     if (!q) return spans;
     if (!D || !/^\d{1,4}$/.test(q)) for (let i = L.out.indexOf(q); i !== -1; i = L.out.indexOf(q, i + q.length)) spans.push([L.map[i], L.map[i + q.length - 1] + 1]);   // "3. 5." 를 숫자 35 로 찾지는 않음
     if (D) {
       const all = layerDates(L), same = x => (!D.y || x.y === D.y) && x.m === D.m && (!D.d || x.d === D.d);
       spans = spans.filter(([s, e]) => !all.some(x => x.s < e && x.e > s && !same(x) && (x.y || !D.y) && (x.d || !D.d))).filter(([s, e]) => !all.some(x => same(x) && x.s < e && x.e > s)).concat(all.filter(same).map(x => [x.s, x.e])).sort((a, b) => a[0] - b[0]);
+    }
+    if (M) {       // 다른 금액의 뒷부분(1억 2천만원 속 2천만원)은 빼고, 같은 값을 더함. "35억" 처럼 원 없이 적으면 35억 4,200만원의 앞부분도 둠
+      const { full, cells } = layerMoney(p, L), all = full.concat(cells).filter(x => x.v === M), open = !/원/.test(raw);
+      spans = spans.filter(([s, e]) => !full.some(x => x.s < e && x.e > s && (x.v === M || !(open && s === x.s)))).concat(all.map(x => [x.s, x.e])).sort((a, b) => a[0] - b[0]);
     }
     return dropJunk(p, L, spans);
   }
@@ -1304,8 +1377,8 @@
       return { t: x.t, per };
     });
     $('resTools').classList.remove('hidden');
-    const dated = terms.filter(dateQuery).length;
-    const exclNote = (dated ? ` · ${terms.length > 1 ? `날짜 ${dated}개는` : '날짜로 보고'} 표기가 달라도 찾음` : '') + (negs.length ? ` · "${negs.map(x => x.t).join('", "')}" 이(가) 있는 쪽 ${[...excl.values()].reduce((s, v) => s + v.size, 0)}개 뺌` : '');
+    const dated = terms.filter(dateQuery).length, priced = terms.filter(t => !dateQuery(t) && moneyQuery(t)).length;
+    const exclNote = (dated ? ` · ${terms.length > 1 ? `날짜 ${dated}개는` : '날짜로 보고'} 표기가 달라도 찾음` : '') + (priced ? ` · ${terms.length > 1 ? `금액 ${priced}개는` : '금액으로 보고'} 표기가 달라도 찾음(표의 '단위: 천원' 등 포함)` : '') + (negs.length ? ` · "${negs.map(x => x.t).join('", "')}" 이(가) 있는 쪽 ${[...excl.values()].reduce((s, v) => s + v.size, 0)}개 뺌` : '');
     const copy = [];
     // 여러 낱말: 모두 들어 있는 쪽
     if (terms.length > 1) {
@@ -1533,6 +1606,7 @@
   }
   window.__tableRows = async (i, n, t) => tableRows(docs[i], docs[i].pages[n - 1], t);   // 점검용
   window.__dates = datesOf;   // 점검용
+  window.__money = s => moneyOf(s).concat(cellMoney(s, unitsOf(s)).filter(c => !moneyOf(s).some(f => f.s < c.e && f.e > c.s))).map(x => x.v);   // 점검용
   window.__locate = (i, n, t) => locate(docs[i].pages[n - 1], t);   // 점검용: 찾은 곳 상자(0~1)
   async function copyRow(btn, d, p, t, L, spans) {
     btn.disabled = true; btn.textContent = '표 읽는 중…';

@@ -92,6 +92,29 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
     const [off] = await score(); check(off <= 20, `날짜 찾기를 끄면(?dates=0) ${off}/${n} — 시험 문서가 표기 차이를 시험하는지 확인`);
   }
 
+  console.log('금액 표기');
+  {
+    const exact = async q => { await pagesFor(q); return t.$$eval('#chips .chip', e => e.map(x => x.textContent).filter(x => !x.includes('?')).map(x => parseInt(x, 10))); };
+    const KEY = JSON.parse(fs.readFileSync(path.join(FX, 'amt.json')));    // 금액마다 기대하는 쪽
+    const score = async () => { let ok = 0, n = 0, bad = 0; for (const [q, w] of KEY) { const g = await exact(q); n += w.length; ok += w.filter(x => g.includes(x)).length; bad += g.filter(x => !w.includes(x)).length; } return [ok, n, bad]; };
+    await analyze('amt.pdf', '?nocache=1');
+    const [ok, n, bad] = await score();
+    check(ok >= n - 2 && bad === 0, `표기·단위가 다른 금액 찾기 ${ok}/${n}, 엉뚱한 쪽 ${bad}`);
+    for (const [q, w] of [['"1억 2천만원"', []], ['35억', [4]], ['120,000', [1, 2, 3]], ['1억 3천만원', []]]) {      // 따옴표·숫자만은 적은 그대로(120,000 은 120,000,000 의 앞부분도), 원 없이 적으면 앞부분도
+      const g = await exact(q); check(JSON.stringify(g) === JSON.stringify(w), `${q} → [${g}] (기대 [${w}])`);
+    }
+    await exact('1억 5,500만원'); check(/금액으로 보고 표기가 달라도 찾음/.test(await t.textContent('#summary')), '요약에 금액으로 찾았다고 표시');
+    await (await t.$$('#chips .chip'))[1].click(); await t.waitForTimeout(1200);
+    check(/노란 상자/.test(await t.textContent('#pvNote')) && (await t.$$eval('#pvText mark', e => e.map(x => x.textContent.replace(/[\s,.]/g, '')))).join().match(/^155000(,155000)?$/), "미리보기 상자·형광펜도 '단위: 천원' 표의 155,000 자리에");
+    await t.click('#pvClose');
+    // 글에서 금액 뽑기(원 단위): 인원·비율·연도는 금액이 아님. 괄호를 1 로 읽은 것(135,4561)과 '단위' 를 '단워' 로 읽은 것도
+    for (const [s, w] of [['1억 2,000만원, 3천5백만 원, 1.2억원', '120000000 35000000 120000000'], ['금일억이천삼백만원정', '123000000'], ['120백만원 120,000천원 35억 4,200만원', '120000000 120000000 3542000000'], ['3만 5천 명, 1억 2천만 명, 12.5%, 2026년, 본관 일원', ''], ['(단위: 천원)\n120,000 35명 1,204 명', '120000000'], ['(단워:백만원)\n(9,021)\n135,4561\n135,456]', '35456000000 35456000000 9021000000'], ['(단위: 명)\n1,250,000', ''], ['1,250,000 1,250', '1250000']]) {
+      const g = await t.evaluate(s => window.__money(s).join(' '), s); check(g === w, `"${s.replace(/\n/g, '⏎')}" → ${g || '금액 없음'}`);
+    }
+    await analyze('amt.pdf', '?nocache=1&amounts=0');
+    const [off] = await score(); check(off <= 12, `금액 찾기를 끄면(?amounts=0) ${off}/${n} — 시험 문서가 표기 차이를 시험하는지 확인`);
+  }
+
   console.log('문서에 적힌 쪽 번호');
   {
     // table2: 쪽 아래 "- 32 -" … "- 36 -" (2~6쪽). 1쪽 "- 31 -"은 판독이 34로 틀려 앞뒤와 안 맞으니 비워야 함
