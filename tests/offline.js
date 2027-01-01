@@ -34,6 +34,8 @@ async function run(label, args, query) {
 
   check(await t.evaluate(() => { const f = s => JSON.stringify(window.__dates(s).map(d => [d.y, d.m, d.d])); return f('2026. 3. 5.') === '[[2026,3,5]]' && f('2026년 3월 5일') === f('2026.03.05'); }), '날짜 표기 맞추기');
   check(await t.evaluate(() => window.__money('1억 2천만원, 120,000천원, 금일억이천만원').join() === '120000000,120000000,120000000'), '금액 표기 맞추기');
+  await t.fill('#q', '물품 사항'); await t.waitForTimeout(500);      // "물품 공급에 관한 사항"
+  check((await t.$$eval('#chips .chip', e => e.map(x => x.textContent))).join() === '1쪽 ≈', '떨어진 낱말 찾기');
   await t.fill('#q', '계약기간, 보증금'); await t.waitForTimeout(500);
   const heads = await t.$$eval('#hits .term-head', els => els.map(e => e.textContent));
   check(heads.length === 3 && !heads.slice(1).some(h => /없음/.test(h)), '여러 낱말·여러 파일 검색: ' + heads.slice(1).join(' | '));

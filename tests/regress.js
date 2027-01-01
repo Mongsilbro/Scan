@@ -115,6 +115,29 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
     const [off] = await score(); check(off <= 12, `금액 찾기를 끄면(?amounts=0) ${off}/${n} — 시험 문서가 표기 차이를 시험하는지 확인`);
   }
 
+  console.log('떨어진 낱말');
+  {
+    const KEY = JSON.parse(fs.readFileSync(path.join(FX, 'near.json')));    // 찾을 말마다 기대하는 쪽
+    const score = async () => { let ok = 0, n = 0, bad = 0; for (const [q, w] of KEY) { const g = await pagesFor(q); n += w.length; ok += w.filter(x => g.includes(x)).length; bad += g.filter(x => !w.includes(x)).length; } return [ok, n, bad]; };
+    const chips = async q => { await pagesFor(q); return (await t.$$eval('#chips .chip', e => e.map(x => x.textContent))).join(); };
+    await analyze('near.pdf', '?nocache=1');
+    const [ok, n, bad] = await score();
+    check(ok >= n - 1 && bad === 0, `사이에 조사·다른 말이 낀 낱말 찾기 ${ok}/${n}, 엉뚱한 쪽 ${bad}`);
+    for (const [q, w] of [['공용차량 관리 규정', '1쪽 ≈,3쪽'], ['"공용차량 관리 규정"', '3쪽'], ['규정 공용차량', ''], ['상수도관 교체 2', '']]) { const g = await chips(q); check(g === w, `${q} → [${g}] (기대 [${w}])`); }
+    await chips('공용차량 관리 규정'); check(/낱말이 떨어진 곳 1개 페이지/.test(await t.textContent('#summary')), '요약에 낱말이 떨어진 곳 표시');
+    await (await t.$('#chips .chip')).click(); await t.waitForTimeout(1200);
+    const marks = await t.$$eval('#pvText mark', e => e.map(x => x.textContent.replace(/\s/g, '')));
+    check(/노란 상자/.test(await t.textContent('#pvNote')) && marks.length && marks.every(x => x === '공용차량의관리에관한규정'), `미리보기 상자·형광펜도 떨어진 낱말 자리에 (${marks})`);
+    await t.click('#pvClose');
+    const [dl] = await Promise.all([t.waitForEvent('download'), t.click('#csvRes')]);
+    check(/,1,,낱말 떨어짐,1,/.test(fs.readFileSync(await dl.path(), 'utf8')), 'CSV 일치 칸에 "낱말 떨어짐"');
+    await t.fill('#q', '보조금 정산 기한, -공용차량의 관리'); await t.waitForTimeout(400);      // 빼는 말은 정확히 있는 쪽만
+    check((await t.$$eval('#chips .chip', e => e.map(x => x.textContent))).join() === '3쪽', '빼는 말은 정확히 있는 쪽(1쪽)만 뺌');
+    await t.uncheck('#fuzzy'); check(await chips('공용차량 관리 규정') === '3쪽', "'비슷한 표현도 찾기'를 끄면 정확한 것만"); await t.check('#fuzzy');
+    await analyze('near.pdf', '?nocache=1&near=0');
+    const [off] = await score(); check(off <= 12, `떨어진 낱말 찾기를 끄면(?near=0) ${off}/${n} — 시험 문서가 이 차이를 시험하는지 확인`);
+  }
+
   console.log('문서에 적힌 쪽 번호');
   {
     // table2: 쪽 아래 "- 32 -" … "- 36 -" (2~6쪽). 1쪽 "- 31 -"은 판독이 34로 틀려 앞뒤와 안 맞으니 비워야 함

@@ -1320,10 +1320,42 @@
     return dropJunk(p, L, spans);
   }
 
+  // ---------- 떨어진 낱말 찾기: "공용차량 관리 규정" 으로 찾아도 "공용차량의 관리에 관한 규정" 을 찾음 ----------
+  // 띄어 쓴 낱말이 모두 적은 순서대로, 사이에 NEAR 글자 이하만 끼어 있는 곳. 문장이 끝나거나, 금액 칸·다른 줄(표의 다른 칸)을 통째로 건너는 곳은 뺌. 찾을 말의 조사(의·을·에…)와 '관한·및' 은 떼고 비교
+  const NEAR = Q.has('near') ? +Q.get('near') || 0 : 8;
+  const FILLER = /^(?:및|등|또는|그리고|관한|대한|위한|따른|관하여|대하여|위하여|따라|the|of|and|or|for|to|in|on|an|by)$/, JOSA = /(?<=^[가-힣]{2,})(?:에서|으로|[의을를은는에와과로])$/;
+  function nearWords(raw) {       // 떨어져 있어도 찾을 낱말들. 해당 없으면 null
+    if (!NEAR || litTerms.has(raw) || !/\s/.test(raw.trim()) || dateQuery(raw) || moneyQuery(raw)) return null;
+    const w = raw.trim().split(/\s+/).map(x => normalize(x).out).filter(x => x && !FILLER.test(x)).map(x => x.replace(JOSA, ''));
+    return w.length > 1 && w.some(x => /\p{L}/u.test(x)) ? w : null;
+  }
+  function nearSpans(p, L, raw) {
+    const ws = $('fuzzy').checked && nearWords(raw); if (!ws || ws.some(w => !L.out.includes(w))) return [];
+    const cls = c => /[a-z]/i.test(c) ? 1 : /\d/.test(c) ? 2 : 0;
+    const whole = (i, n) => {       // 영문·숫자 낱말은 더 긴 낱말·수의 일부가 아닐 때만(art ≠ party, 20 ≠ 2026)
+      const a = L.map[i], z = L.map[i + n - 1], t = L.text, ca = cls(t[a]), cz = cls(t[z]);
+      return !(ca && a && cls(t[a - 1]) === ca) && !(cz && z + 1 < t.length && cls(t[z + 1]) === cz);
+    };
+    const next = (w, from, to) => { for (let i = L.out.indexOf(w, from); i !== -1 && i <= to; i = L.out.indexOf(w, i + 1)) if (whole(i, w.length)) return i; return -1; };
+    const out = [];
+    for (let s = next(ws[0], 0, Infinity); s !== -1; s = next(ws[0], s + 1, Infinity)) {
+      let e = s + ws[0].length;
+      for (let k = 1; k < ws.length && e; k++) {
+        const i = next(ws[k], e, e + NEAR);
+        e = i === -1 || /다\s?\.|\d[,.]\d{3}|\n[^\n]*\S[^\n]*\n/.test(L.text.slice(L.map[e - 1], L.map[i])) ? 0 : i + ws[k].length;
+      }
+      if (!e) continue;
+      const span = [L.map[s], L.map[e - 1] + 1], last = out[out.length - 1];
+      if (last && span[0] < last[1]) { if (span[1] <= last[1]) out[out.length - 1] = span; } else out.push(span);     // 겹치면 짧은 쪽
+    }
+    return dropJunk(p, L, out);
+  }
+
   function findIn(doc, raw, k) {
     const q = normalize(raw).out, qj = normalize(raw, true).out, found = [];
     if (!q) return found;
-    if (k === undefined) k = $('fuzzy').checked ? tolerance(qj.length) : 0;
+    const near = k === undefined && $('fuzzy').checked;
+    if (k === undefined) k = near ? tolerance(qj.length) : 0;
     for (const p of doc.pages.filter(Boolean)) {
       let hit = null;
       for (const L of p.layers) {
@@ -1334,6 +1366,10 @@
         if (!L.j) L.j = normalize(L.text, true);
         const spans = dropJunk(p, L, fuzzyFind(L.j.out, qj, k).map(h => [L.j.map[h.s], L.j.map[h.e - 1] + 1]));
         if (spans.length) { hit = { p, L, fuzzy: true, spans }; break; }
+      }
+      if (!hit && near) for (const L of p.layers) {
+        const spans = nearSpans(p, L, raw);
+        if (spans.length) { hit = { p, L, fuzzy: true, near: true, spans }; break; }
       }
       if (hit) found.push(hit);
     }
@@ -1396,41 +1432,42 @@
       }
       hitsEl.appendChild(box);
     }
-    let totPages = 0, totHits = 0, totFz = 0; const none = [];
+    let totPages = 0, totHits = 0, totFz = 0, totNr = 0; const none = [];
     for (const { t, per } of res) {
       const box = terms.length > 1 ? document.createElement('div') : null;
       if (box) { box.className = 'term'; hitsEl.appendChild(box); }
       const chipsTo = box || chipsEl, hitsTo = box || hitsEl;
-      let np = 0, nh = 0, nf = 0;
-      for (const { found } of per) { np += found.filter(f => !f.fuzzy).length; nh += found.filter(f => !f.fuzzy).reduce((s, f) => s + f.spans.length, 0); nf += found.filter(f => f.fuzzy).length; }
-      totPages += np; totHits += nh; totFz += nf;
+      let np = 0, nh = 0, nf = 0, nr = 0;
+      for (const { found } of per) { np += found.filter(f => !f.fuzzy).length; nh += found.filter(f => !f.fuzzy).reduce((s, f) => s + f.spans.length, 0); nf += found.filter(f => f.fuzzy && !f.near).length; nr += found.filter(f => f.near).length; }
+      totPages += np; totHits += nh; totFz += nf; totNr += nr;
       const parts = [];
       if (np) parts.push(`${np}개 쪽에서 ${nh}건`);
       if (nf) parts.push(`비슷한 표현 ${nf}개 쪽`);
+      if (nr) parts.push(`낱말이 떨어진 곳 ${nr}개 쪽`);
       if (box) { const h = document.createElement('div'); h.className = 'term-head'; h.textContent = `"${t}" — ${parts.join(', ') || '없음'}`; box.appendChild(h); }
       if (terms.length > 1) {   // 말마다 한 줄 표: 붙여 넣은 목록 순서 그대로, 엑셀에서 원래 목록 옆에 붙이기 좋게
         const cellOf = f => per.filter(x => x.found.some(f)).map(({ d, found }) => { const ns = found.filter(f).map(x => x.p.n).sort((a, b) => a - b); return { d, ns }; });
         const ex = cellOf(x => !x.fuzzy), fz = cellOf(x => x.fuzzy), pre = d => multiDoc ? d.name + ': ' : '';
         const labs = ex.filter(({ d, ns }) => ns.some(n => labelOf(d, n))).map(({ d, ns }) => pre(d) + ns.map(n => pageLabels(d).get(n) || '?').join(', ')).join(' / ');
-        lastTable.push([t, np ? '있음' : nf ? '비슷한 표현만' : '없음', ex.map(({ d, ns }) => pre(d) + ns.join(', ')).join(' / '), labs, fz.map(({ d, ns }) => pre(d) + ns.join(', ')).join(' / '), np, nh]);
+        lastTable.push([t, np ? '있음' : nf || nr ? '비슷한 표현만' : '없음', ex.map(({ d, ns }) => pre(d) + ns.join(', ')).join(' / '), labs, fz.map(({ d, ns }) => pre(d) + ns.join(', ')).join(' / '), np, nh]);
       }
-      if (terms.length > 1 && !np && !nf) { none.push(t); copy.push(`[${t}] 없음`); lastRows.push([t, '', '', '', '없음', 0, '']); lastHits.push({ t }); }   // 목록으로 찾을 때 못 찾은 말도 복사·엑셀에 남김
+      if (terms.length > 1 && !np && !nf && !nr) { none.push(t); copy.push(`[${t}] 없음`); lastRows.push([t, '', '', '', '없음', 0, '']); lastHits.push({ t }); }   // 목록으로 찾을 때 못 찾은 말도 복사·엑셀에 남김
       for (const { d, found } of per) {
         if (!found.length) continue;
         const line = document.createElement('div'); line.className = 'chips';
         if (multiDoc) { const fn = document.createElement('span'); fn.className = 'chip-file'; fn.textContent = d.name; line.appendChild(fn); }
-        for (const f of found) { line.appendChild(chipFor(d, f.p.n, t, f.fuzzy)); }
+        for (const f of found) { line.appendChild(chipFor(d, f.p.n, t, f.fuzzy, f.near)); }
         if (box || multiDoc) chipsTo.appendChild(line); else for (const c of [...line.children]) chipsEl.appendChild(c);
-        copy.push(`${terms.length > 1 ? `[${t}] ` : ''}${multiDoc ? d.name + ': ' : ''}${found.map(f => f.p.n + (f.fuzzy ? '?' : '')).join(', ')}쪽${labNote(d, found.map(f => f.p.n))}`);
+        copy.push(`${terms.length > 1 ? `[${t}] ` : ''}${multiDoc ? d.name + ': ' : ''}${found.map(f => f.p.n + (f.near ? '≈' : f.fuzzy ? '?' : '')).join(', ')}쪽${labNote(d, found.map(f => f.p.n))}`);
         for (const f of found) {
           hitsTo.appendChild(hitBlock(d, f, t, multiDoc)); lastHits.push({ t, d, f });
           const [s0, e0] = f.spans[0], a = Math.max(0, s0 - 40), z = Math.min(f.L.text.length, e0 + 40);
-          lastRows.push([t, fileOf(d, f.p.n), f.p.n, labelOf(d, f.p.n), f.fuzzy ? '비슷한 표현' : '정확히', f.spans.length, f.L.text.slice(a, z).replace(/\s+/g, ' ').trim()]);
+          lastRows.push([t, fileOf(d, f.p.n), f.p.n, labelOf(d, f.p.n), f.near ? '낱말 떨어짐' : f.fuzzy ? '비슷한 표현' : '정확히', f.spans.length, f.L.text.slice(a, z).replace(/\s+/g, ' ').trim()]);
         }
       }
     }
     const where = only ? `${only.name} · ` : multiDoc ? `파일 ${ds.length}개 · ` : '';
-    if (!totPages && !totFz) {
+    if (!totPages && !totFz && !totNr) {
       summaryEl.textContent = `${where}"${terms.join('", "')}" 을(를) 찾지 못했습니다${exclNote}${partial}.` + (running ? '' : ' 스캔 상태가 흐리면 인식이 틀릴 수 있으니 더 짧은 단어로도 찾아보세요.');
       return;
     }
@@ -1439,30 +1476,31 @@
       const parts = [];
       if (totPages) parts.push(`${totPages}개 페이지에서 ${totHits}건 발견`);
       if (totFz) parts.push(`비슷한 표현 ${totFz}개 페이지`);
+      if (totNr) parts.push(`낱말이 떨어진 곳 ${totNr}개 페이지(≈)`);
       summaryEl.textContent = `${where}"${terms[0]}" — ${parts.join(', ')}${exclNote}${partial}`;
     }
     lastCopy = copy.join('\n'); $('copyRes').classList.remove('hidden'); $('saveRes').classList.toggle('hidden', ds.some(d => d.prot) && !ds.some(canSave)); $('csvRes').classList.remove('hidden');
     $('tblRes').classList.toggle('hidden', !lastTable.length);
     $('rowsRes').classList.toggle('hidden', !lastHits.some(x => x.d && x.d.pdf));
   }
-  function chipFor(d, n, t, fuzzy) {
+  function chipFor(d, n, t, fuzzy, near) {
     const chip = document.createElement('button');
-    chip.className = 'chip' + (fuzzy ? ' fz' : ''); chip.textContent = n + '쪽' + (fuzzy ? ' ?' : '');
+    chip.className = 'chip' + (fuzzy ? ' fz' : ''); chip.textContent = n + '쪽' + (near ? ' ≈' : fuzzy ? ' ?' : '');
     const lab = labelOf(d, n);
-    chip.setAttribute('aria-label', (docs.length > 1 ? d.name + ' ' : '') + n + '쪽' + (lab ? `(문서 쪽 번호 ${lab})` : '') + (fuzzy ? ', 비슷한 표현' : ''));
-    chip.title = (fuzzy ? '글자가 조금 다른 비슷한 표현' : '정확히 일치') + (lab ? ` · 문서에 적힌 쪽 번호 ${lab}` : '') + (docs.length > 1 ? ' · ' + d.name : '') + (imgOf(d, n) ? ' · ' + imgOf(d, n) : '');
+    chip.setAttribute('aria-label', (docs.length > 1 ? d.name + ' ' : '') + n + '쪽' + (lab ? `(문서 쪽 번호 ${lab})` : '') + (near ? ', 낱말이 떨어져 있음' : fuzzy ? ', 비슷한 표현' : ''));
+    chip.title = (near ? '찾는 낱말 사이에 조사나 다른 말이 끼어 있음' : fuzzy ? '글자가 조금 다른 비슷한 표현' : '정확히 일치') + (lab ? ` · 문서에 적힌 쪽 번호 ${lab}` : '') + (docs.length > 1 ? ' · ' + d.name : '') + (imgOf(d, n) ? ' · ' + imgOf(d, n) : '');
     const idx = nav.length; nav.push({ d, n, t });
     chip.onclick = () => preview(d, n, t, idx);
     return chip;
   }
-  function hitBlock(d, { p, L, spans, fuzzy }, t, multiDoc) {
+  function hitBlock(d, { p, L, spans, fuzzy, near }, t, multiDoc) {
     const div = document.createElement('div'); div.className = 'hit';
     const head = document.createElement('div'); head.className = 'hit-head';
     const b = document.createElement('button'); b.textContent = (multiDoc ? d.name.replace(FILE_EXT, '') + ' · ' : '') + p.n + '쪽 보기';
     const idx = nav.findIndex(x => x.d === d && x.n === p.n && x.t === t); b.onclick = () => preview(d, p.n, t, idx);
     const sm = document.createElement('small');
     const lab = labelOf(d, p.n);
-    sm.textContent = (fuzzy ? `비슷한 표현 ${spans.length}건 (인식 오류일 수 있음)` : `${spans.length}건`) + (lab ? ` · 문서 쪽 번호 ${lab}` : '') + (imgOf(d, p.n) ? ` · ${imgOf(d, p.n)}` : '') + (p.src === 'ocr' ? ' · OCR 인식' : '');
+    sm.textContent = (near ? `낱말이 떨어진 곳 ${spans.length}건` : fuzzy ? `비슷한 표현 ${spans.length}건 (인식 오류일 수 있음)` : `${spans.length}건`) + (lab ? ` · 문서 쪽 번호 ${lab}` : '') + (imgOf(d, p.n) ? ` · ${imgOf(d, p.n)}` : '') + (p.src === 'ocr' ? ' · OCR 인식' : '');
     head.append(b, sm);
     if (d.pdf) { const rb = document.createElement('button'); rb.className = 'row-copy'; rb.type = 'button'; rb.textContent = '행 복사'; rb.title = '찾은 말이 든 표의 행을 칸마다 나눠 복사 — 엑셀에 붙이면 칸이 나뉩니다'; rb.onclick = e => { e.stopPropagation(); copyRow(rb, d, p, t, L, spans); }; head.append(rb); }
     div.appendChild(head);
@@ -1646,6 +1684,7 @@
       const spans = dropJunk(p, L, fuzzyFind(L.j.out, qj, k).map(h => [L.j.map[h.s], L.j.map[h.e - 1] + 1]));
       if (spans.length) return rects(L, spans);
     }
+    for (const L of withBoxes) { const spans = nearSpans(p, L, raw); if (spans.length) return rects(L, spans); }
     return [];
   }
 
@@ -1662,6 +1701,7 @@
         if (!got.length && $('fuzzy').checked) {
           const qj = normalize(t, true).out, k = tolerance(qj.length);
           if (k > 0) { if (!L.j) L.j = normalize(L.text, true); got = fuzzyFind(L.j.out, qj, k).map(h => [L.j.map[h.s], L.j.map[h.e - 1] + 1]); }
+          if (!got.length) got = nearSpans(p, L, t);
         }
         spans = spans.concat(dropJunk(p, L, got));
       }
@@ -1936,7 +1976,7 @@
         const { t, d, f } = hits[i];
         if (!d) { out.push([t, '', '', '', '없음']); continue; }
         btn.textContent = `행 읽는 중 ${i + 1}/${hits.length}…`;
-        const pre = [t, fileOf(d, f.p.n), f.p.n, labelOf(d, f.p.n), f.fuzzy ? '비슷한 표현' : '정확히'];
+        const pre = [t, fileOf(d, f.p.n), f.p.n, labelOf(d, f.p.n), f.near ? '낱말 떨어짐' : f.fuzzy ? '비슷한 표현' : '정확히'];
         let rows = null;
         try { rows = d.pdf ? await tableRows(d, f.p, t) : null; } catch (e) { console.warn('표 행 찾기 실패', e); }
         if (!rows) rows = [...new Set(f.spans.map(([s, e]) => lineAt(f.L, s, e)))].map(x => [x]);
