@@ -115,6 +115,27 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
     const [off] = await score(); check(off <= 12, `금액 찾기를 끄면(?amounts=0) ${off}/${n} — 시험 문서가 표기 차이를 시험하는지 확인`);
   }
 
+  console.log('반올림한 금액');
+  {
+    const KEY = JSON.parse(fs.readFileSync(path.join(FX, 'round.json')));    // 금액마다 기대하는 쪽. 글자가 비슷한 것('?')은 세지 않음
+    const chips = async q => { await pagesFor(q); return (await t.$$eval('#chips .chip', e => e.map(x => x.textContent))).filter(x => !x.includes('?')); };
+    const score = async () => { let ok = 0, n = 0, bad = 0; for (const [q, w] of KEY) { const g = (await chips(q)).map(x => parseInt(x, 10)); n += w.length; ok += w.filter(x => g.includes(x)).length; bad += g.filter(x => !w.includes(x)).length; } return [ok, n, bad]; };
+    await analyze('round.pdf', '?nocache=1');
+    const [ok, n, bad] = await score();
+    check(ok >= n - 1 && bad === 0, `반올림·버림한 금액 찾기 ${ok}/${n}, 엉뚱한 쪽 ${bad}`);
+    for (const [q, w] of [['약 618억원', '1쪽,2쪽 ≈,3쪽 ≈'], ['61,821백만원', '1쪽 ≈,2쪽,3쪽 ≈'], ['"618억원"', '1쪽'], ['27억원', '1쪽']]) { const g = (await chips(q)).join(); check(g === w, `${q} → [${g}] (기대 [${w}])`); }
+    await chips('약 618억원'); check(/반올림하면 같은 금액 2개 페이지/.test(await t.textContent('#summary')), '요약에 반올림 금액 표시');
+    await (await t.$$('#chips .chip'))[1].click(); await t.waitForTimeout(1200);
+    const marks = await t.$$eval('#pvText mark', e => e.map(x => x.textContent.replace(/[\s,.]/g, '')));
+    check(/노란 상자/.test(await t.textContent('#pvNote')) && marks.length && marks.every(x => x === '61821'), `미리보기 상자·형광펜도 표의 61,821 자리에 (${marks})`);
+    await t.click('#pvClose');
+    const [dl] = await Promise.all([t.waitForEvent('download'), t.click('#csvRes')]);
+    check(/,2,,반올림 금액,1,/.test(fs.readFileSync(await dl.path(), 'utf8')), 'CSV 일치 칸에 "반올림 금액"');
+    await t.uncheck('#fuzzy'); check((await chips('약 618억원')).join() === '1쪽', "'비슷한 표현도 찾기'를 끄면 같은 값만"); await t.check('#fuzzy');
+    await analyze('round.pdf', '?nocache=1&round=0');
+    const [off] = await score(); check(off <= 20, `반올림 찾기를 끄면(?round=0) ${off}/${n} — 시험 문서가 이 차이를 시험하는지 확인`);
+  }
+
   console.log('떨어진 낱말');
   {
     const KEY = JSON.parse(fs.readFileSync(path.join(FX, 'near.json')));    // 찾을 말마다 기대하는 쪽
@@ -584,6 +605,14 @@ const check = (ok, msg) => { console.log((ok ? '  ✓ ' : '  ✗ ') + msg); if (
       && !(await t.evaluate(() => JSON.stringify(localStorage))).includes('2026!'), '암호와 암호 문서의 결과는 브라우저에 저장하지 않음');
     await analyze('scan.pdf', '?nocache=1');
     check(locked !== '[[],[]]' && locked === JSON.stringify([await pagesFor('계약기간'), await pagesFor('손해 배상')]), `암호 없는 같은 문서와 찾은 쪽 같음 ${locked}`);
+    {   // 느린 컴퓨터 흉내(작업자 응답 0.3초 늦춤): 암호를 확인한 PDF 를 닫는 중에 다시 열어도 오류가 없어야 함
+      const s = await ctx.newPage();
+      await s.addInitScript(() => { const W = window.Worker; window.Worker = class extends W { addEventListener(ty, f, o) { super.addEventListener(ty, ty === 'message' ? e => setTimeout(() => f.call(this, e), 300) : f, o); } }; });
+      await s.goto(html + '?nocache=1'); await s.setInputFiles('#file', path.join(FX, 'lock.pdf')); await s.waitForSelector('.doc-lock input', { timeout: 60000 });
+      await s.fill('.doc-lock input', '한빛2026!'); await s.press('.doc-lock input', 'Enter');
+      check(await s.waitForFunction(() => /분석 완료/.test(document.getElementById('status').textContent), null, { timeout: 90000 }).then(() => true, () => false), '작업자 응답이 느려도 암호 문서 열림');
+      await s.close();
+    }
     // 앞 파일을 분석하는 동안 잠긴 파일을 미리 알려 주고, 적던 암호는 목록이 바뀌어도 남고, 한 번 넣은 암호를 다른 잠긴 파일에도 씀
     await t.goto(html + '?nocache=1&lk=2'); await t.setInputFiles('#file', ['table2.pdf', 'lock2.pdf', 'lock3.pdf', 'lock.pdf'].map(f => path.join(FX, f))); await locks(3);
     check(/분석 중|1차 판독|정밀/.test((await small())[0]), `앞 파일을 분석하는 동안 잠긴 파일 3개를 미리 알려 줌 (${(await small()).join(' / ')})`);
